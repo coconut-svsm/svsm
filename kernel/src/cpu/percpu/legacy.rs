@@ -33,9 +33,11 @@ use crate::mm::pagetable::{
     PTEntryFlags, PageTable, init_percpu_pgtable, load_initial_pgtable, with_pgtable_mut,
 };
 use crate::mm::virtualrange::{init_vrange_2m, init_vrange_4k};
-use crate::mm::vm::{Mapping, VMKernelStack, VMPhysMem, VMR, VMRMapping, VMReserved};
+use crate::mm::vm::{
+    Mapping, PrivateVmAllocator, VMKernelStack, VMPhysMem, VMReserved, VmRange, Vmr, VmrMapping,
+};
 use crate::mm::{
-    PERCPU_TEMP_2M, PERCPU_TEMP_4K, PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK,
+    AddrSpaceDescriptor, PERCPU_TEMP_2M, PERCPU_TEMP_4K, PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK,
     SVSM_CONTEXT_SWITCH_STACK, SVSM_PERCPU, SVSM_PERCPU_CAA, SVSM_PERCPU_VMSA_BASE,
     SVSM_SHADOW_STACK_ISST_DF_BASE, SVSM_SHADOW_STACKS_INIT_TASK, SVSM_STACK_IST_DF_BASE,
     virt_to_phys,
@@ -363,6 +365,17 @@ pub const PERCPU_SHARED_INDEX_OFFSET: usize = offset_of!(PerCpuShared, cpu_index
 
 const _: () = assert!(size_of::<PerCpu>() <= PAGE_SIZE);
 
+/// The per-CPU virtual memory range.
+#[derive(Debug)]
+pub struct PerCpuVm;
+
+impl VmRange for PerCpuVm {
+    const DESCRIPTOR: AddrSpaceDescriptor = SVSM_PERCPU;
+    const PT_FLAGS: PTEntryFlags = PTEntryFlags::GLOBAL;
+    const PER_CPU: bool = true;
+    type Allocator = PrivateVmAllocator<Self>;
+}
+
 /// CPU-local data.
 ///
 /// While the contents of this struct are never accessed outside the local CPU
@@ -386,7 +399,7 @@ where
     pub(super) percpu_area: PerCpuArea,
 
     /// PerCpu Virtual Memory Range
-    vm_range: VMR,
+    vm_range: Vmr<PerCpuVm>,
 }
 
 #[derive(Debug)]
@@ -400,11 +413,7 @@ impl PerCpu {
     fn new() -> Result<Self, SvsmError> {
         Ok(Self {
             percpu_area: PerCpuArea::new()?,
-            vm_range: {
-                let mut vmr = VMR::new(SVSM_PERCPU, PTEntryFlags::GLOBAL)?;
-                vmr.set_per_cpu(true);
-                vmr
-            },
+            vm_range: Vmr::new(),
         })
     }
 
@@ -429,11 +438,7 @@ impl PerCpu {
     }
 
     pub fn init_page_table(&self) -> Result<(), SvsmError> {
-        // SAFETY: The per-CPU address range is fully aligned to top-level
-        // paging boundaries.
-        unsafe {
-            self.vm_range.initialize()?;
-        }
+        self.vm_range.initialize()?;
         Ok(())
     }
 
@@ -783,12 +788,15 @@ impl PerCpu {
     ///
     /// # Returns
     ///
-    /// On success, a new ['VMRMapping'} that provides a virtual memory address for
-    /// the mapping which remains valid until the ['VRMapping'] is dropped.
+    /// On success, a new [`VmrMapping`] that provides a virtual memory address for
+    /// the mapping which remains valid until the [`VmrMapping`] is dropped.
     ///
     /// On error, an ['SvsmError'].
-    pub fn new_mapping(&self, mapping: Mapping) -> Result<VMRMapping<&VMR>, SvsmError> {
-        VMRMapping::new(&self.vm_range, mapping)
+    pub fn new_mapping(
+        &self,
+        mapping: Mapping,
+    ) -> Result<VmrMapping<PerCpuVm, &Vmr<PerCpuVm>>, SvsmError> {
+        VmrMapping::new(&self.vm_range, mapping)
     }
 
     /// Add the PerCpu virtual range into the provided pagetable
