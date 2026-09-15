@@ -7,6 +7,7 @@
 mod mapping;
 mod pcid_set;
 mod range;
+mod shared;
 
 pub use mapping::{
     Mapping, RawAllocMapping, VMFileMapping, VMFileMappingFlags, VMKernelStack, VMM, VMMAdapter,
