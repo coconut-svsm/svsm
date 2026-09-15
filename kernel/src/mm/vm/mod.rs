@@ -14,4 +14,6 @@ pub use mapping::{
     VMPhysMem, VMReserved, VMalloc, VirtualMapping,
 };
 pub use pcid_set::PcidSet;
-pub use range::{PrivateVmAllocator, VMR, VMR_GRANULE, VMRMapping, VmAllocator, VmRange};
+pub use range::{
+    PrivateVmAllocator, VMR, VMR_GRANULE, VMRMapping, VmAllocator, VmRange, Vmr, VmrMapping,
+};
