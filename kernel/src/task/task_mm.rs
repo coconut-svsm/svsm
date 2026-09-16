@@ -12,7 +12,7 @@ use alloc::sync::Arc;
 
 use crate::error::SvsmError;
 use crate::mm::pagetable::PTEntryFlags;
-use crate::mm::vm::{PcidSet, PrivateVmAllocator, TaskVmAllocator, VmRange, Vmr};
+use crate::mm::vm::{PcidSet, PrivateVmAllocator, TaskVmAllocator, VMR, VmRange};
 use crate::mm::{AddrSpaceDescriptor, SVSM_PERTASK, USER_MEM};
 
 /// The per-task kernel-mode virtual memory range.
@@ -38,10 +38,10 @@ impl VmRange for UserVm {
 #[derive(Debug)]
 pub struct TaskMM {
     /// Task virtual memory range for use at CPL 0
-    vm_kernel_range: Vmr<TaskVm>,
+    vm_kernel_range: VMR<TaskVm>,
 
     /// Task virtual memory range for use at CPL 3 - None for kernel tasks
-    vm_user_range: Option<Vmr<UserVm>>,
+    vm_user_range: Option<VMR<UserVm>>,
 
     /// PCIDs of every page-table root that has populated this mm's VMRs.
     /// Owned here; both VMRs hold only an `Arc` clone for unmap shootdowns.
@@ -53,13 +53,13 @@ impl TaskMM {
     ///
     /// # Arguments
     ///
-    /// * `user_vmr` - Optional `[Vmr]` for the user-mode portion of the tasks address space.
+    /// * `user_vmr` - Optional `[VMR]` for the user-mode portion of the tasks address space.
     ///
     /// # Returns
     ///
     /// `Ok(TaskMM)` on success, `Err(SvsmError)` on failure.
-    pub fn create(mut user_vmr: Option<Vmr<UserVm>>) -> Result<Self, SvsmError> {
-        let mut vm_kernel_range = Vmr::new();
+    pub fn create(mut user_vmr: Option<VMR<UserVm>>) -> Result<Self, SvsmError> {
+        let mut vm_kernel_range = VMR::new();
         vm_kernel_range.initialize()?;
 
         // Own the shootdown set on the mm; hand each VMR a ref for unmaps.
@@ -76,21 +76,21 @@ impl TaskMM {
         })
     }
 
-    /// Return a reference to the `[Vmr]` for the per-task kernel region.
+    /// Return a reference to the `[VMR]` for the per-task kernel region.
     ///
     /// # Returns
     ///
-    /// Reference to the kernel region `[Vmr]`.
-    pub fn kernel_range(&self) -> &Vmr<TaskVm> {
+    /// Reference to the kernel region `[VMR]`.
+    pub fn kernel_range(&self) -> &VMR<TaskVm> {
         &self.vm_kernel_range
     }
 
-    /// Return an otional reference to the `[Vmr]` for the per-task user region.
+    /// Return an optional reference to the `[VMR]` for the per-task user region.
     ///
     /// # Returns
     ///
-    /// `Some(&VMR)` referencing the user-mode `[Vmr]` for a user-task, `None` otherwise.
-    pub fn user_range(&self) -> Option<&Vmr<UserVm>> {
+    /// `Some(&VMR)` referencing the user-mode `[VMR]` for a user-task, `None` otherwise.
+    pub fn user_range(&self) -> Option<&VMR<UserVm>> {
         self.vm_user_range.as_ref()
     }
 
@@ -105,8 +105,8 @@ impl TaskMM {
     }
 }
 
-impl Borrow<Vmr<TaskVm>> for Arc<TaskMM> {
-    fn borrow(&self) -> &Vmr<TaskVm> {
+impl Borrow<VMR<TaskVm>> for Arc<TaskMM> {
+    fn borrow(&self) -> &VMR<TaskVm> {
         self.kernel_range()
     }
 }
