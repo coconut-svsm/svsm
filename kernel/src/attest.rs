@@ -10,7 +10,7 @@ extern crate alloc;
 use crate::crypto::concat_kdf;
 use crate::{
     boot_params::BootParams,
-    crypto::{SecretSlice, get_svsm_rng},
+    crypto::{SHA512_DIGEST_SIZE, SecretSlice, get_svsm_rng, sha512_digest},
     error::SvsmError,
     greq::{pld_report::*, services::get_regular_report},
     io::{Read, Write},
@@ -27,10 +27,10 @@ use cocoon_tpm_crypto::{
     ecc::{EccKey, curve::Curve, ecdh::ecdh_c_1_1_cdh_compute_z},
 };
 use cocoon_tpm_tpm2_interface::{TpmEccCurve, TpmsEccPoint};
+use cocoon_tpm_utils_common::io_slices::{BuffersSliceIoSlicesIter, IoSlicesIterCommon as _};
 use kbs_types::Tee;
 use libaproxy::*;
 use serde::Serialize;
-use sha2::{Digest, Sha512};
 use zerocopy::{FromBytes, IntoBytes};
 
 #[cfg(feature = "attest-serial")]
@@ -292,7 +292,7 @@ pub enum AttestationError {
     AttestationDeserialize,
     // Unable to unwrap Content Encryption Key (CEK).
     CekUnwrap,
-    /// Unable to generate secure channel key.
+    /// Cryptographic operation failed.
     Crypto(CryptoError),
     /// Guest has failed attestation.
     Failed,
@@ -337,13 +337,13 @@ fn sc_key_generate(curve: &Curve) -> Result<EccKey, CryptoError> {
 }
 
 /// Hash negotiation parameters and fetch TEE evidence.
-fn evidence(tee: &Tee, hash: Vec<u8>) -> Result<AttestationEvidence, AttestationError> {
+fn evidence(
+    tee: &Tee,
+    hash: [u8; SHA512_DIGEST_SIZE],
+) -> Result<AttestationEvidence, AttestationError> {
     let evidence = match tee {
         &Tee::Snp => {
-            let mut user_data = [0u8; 64];
-            user_data.copy_from_slice(&hash);
-
-            let request = SnpReportRequest::new(user_data, 0, 1);
+            let request = SnpReportRequest::new(hash, 0, 1);
 
             let data = try_to_vec(request.as_bytes()).or(Err(AttestationError::VecAlloc))?;
             // The buffer currently contains the the SnpReportRequest structure. However, SVSM
@@ -381,26 +381,31 @@ fn evidence(tee: &Tee, hash: Vec<u8>) -> Result<AttestationEvidence, Attestation
 
 /// Hash the negotiation parameters from the attestation server for inclusion in the
 /// attestation evidence.
+///
+/// The parts are hashed in the order given by `n.params`, as negotiated with
+/// the attestation server.
 fn hash(
     n: &NegotiationResponse,
     pub_key: &TpmsEccPoint<'static>,
-) -> Result<Vec<u8>, AttestationError> {
-    let mut sha = Sha512::new();
-
+) -> Result<[u8; SHA512_DIGEST_SIZE], AttestationError> {
+    // Collect the parts to hash in the order given by `n.params`, so that
+    // the digest mirrors the server's computation.
+    let mut parts: Vec<&[u8]> = Vec::new();
+    parts
+        .try_reserve_exact(n.params.len() * 2)
+        .map_err(|_| AttestationError::VecAlloc)?;
     for p in &n.params {
         match p {
-            NegotiationParam::Challenge => {
-                sha.update(&n.challenge);
-            }
-            #[allow(irrefutable_let_patterns)]
+            NegotiationParam::Challenge => parts.push(&n.challenge[..]),
             NegotiationParam::EcPublicKeyBytes => {
-                sha.update(&*pub_key.x.buffer);
-                sha.update(&*pub_key.y.buffer);
+                parts.push(&pub_key.x.buffer[..]);
+                parts.push(&pub_key.y.buffer[..]);
             }
         }
     }
 
-    try_to_vec(&sha.finalize()).or(Err(AttestationError::VecAlloc))
+    sha512_digest(BuffersSliceIoSlicesIter::new(&parts).map_infallible_err())
+        .map_err(AttestationError::Crypto)
 }
 
 #[cfg(test)]
@@ -408,6 +413,7 @@ mod tests {
     use super::*;
     use alloc::vec;
     use cocoon_tpm_tpm2_interface::{Tpm2bEccParameter, TpmBuffer};
+    use sha2::{Digest, Sha512};
 
     fn make_ecc_point(x: &[u8], y: &[u8]) -> TpmsEccPoint<'static> {
         TpmsEccPoint {
