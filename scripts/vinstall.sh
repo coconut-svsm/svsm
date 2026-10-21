@@ -9,17 +9,17 @@ set -e
 trap 'echo "Error at line $LINENO: $BASH_COMMAND"' ERR
 
 # Verus release version and commit hash
-VERUS_VERSION=0.2026.07.12.0b42f4c
-VERUS_REV=0b42f4cee92a178937608cf55e512371d2fd8cd4
-VERUS_RUST_VERSION=1.96.0
+VERUS_VERSION=0.2026.11.29.f823b28
+VERUS_REV=f823b28ad5034dfc7cd88674241558cf543682e0
+VERUS_RUST_VERSION=1.100.0
 
 # Verusfmt version and commit hash
-VERUSFMT_VERSION=v0.7.2
-VERUSFMT_REV=610d4ee7fa4d5a8f0132aad70f8df07fd64adc87 # 0.7.2
+VERUSFMT_VERSION=v0.7.4
+VERUSFMT_REV=4b1b5bc610c777b4c6868786ebf6a14cc3d92824 # 0.7.4
 
 # Z3 version and commit hash
-VERUS_Z3_VERSION=4.12.5
-VERUS_Z3_REV=a7b564cafe3b96c8a868388bc4b96b319facea44
+VERUS_Z3_VERSION=4.16.0
+VERUS_Z3_REV=ddb49568d3520e99799e364fb22f35fc67d887b1
 
 VERUS_INSTALL_DIR="$HOME/.cargo/bin"
 
@@ -56,7 +56,6 @@ install_verus_assets() {
         "rust_verify"
         "z3"
         "cargo-verus"
-        "verus-root"
     )
     local src_dir=$1
     local dst_dir=$2
@@ -131,10 +130,9 @@ else
 fi
 
 # Build and install Verus from source
-source $VERUS_DIR/tools/activate
 pushd $VERUS_DIR/source
 rustup component add rust-src rustc-dev llvm-tools-preview --toolchain $RUSTUP_TOOLCHAIN
-vargo build --release --vstd-no-verify
+cargo build --release
 popd > /dev/null
 install_verus_assets "$VERUS_DIR/source/target-verus/release" "$VERUS_INSTALL_DIR"
 rm -r $TMPDIR

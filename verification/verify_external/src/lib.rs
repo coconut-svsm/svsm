@@ -21,8 +21,6 @@ pub mod convert;
 
 pub mod hw_spec;
 
-pub mod nonnull;
-
 pub mod ptr;
 
 use verus_builtin_macros::*;
@@ -30,5 +28,6 @@ use verus_builtin_macros::*;
 verus! {
 #[cfg_attr(verus_keep_ghost, verifier::broadcast_use_by_default_when_this_crate_is_imported)]
 pub broadcast group external_axiom {
+    vstd::std_specs::ptr::axiom_nonnull_addr_nonzero,
 }
 }

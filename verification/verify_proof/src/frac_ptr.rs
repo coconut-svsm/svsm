@@ -119,7 +119,7 @@ tokenized_state_machine!(addr_unique {
 );
 
 // A single inst + addr_unique::addr_to, addr_unique::to_addr are created at entry.
-pub struct UniqueByPtr {
+pub tracked struct UniqueByPtr {
     tracked inst: addr_unique::Instance,
     tracked id: addr_unique::ptr_readers,
     ghost addr_id_map: Option<(addr_unique::addr_to, addr_unique::to_addr)>,
@@ -509,9 +509,9 @@ pub proof fn tracked_map_merge_right_shares<Idx, T>(
         forall|i: Idx|
             #![trigger final(m)[i]]
             #![trigger old(m)[i]]
-            old(m).contains_key(i) && right.contains_key(i) ==> final(m)[i]@ == old(m)[i]@.update_shares(
-                (old(m)[i].shares() + right[i].shares()) as nat,
-            ),
+            old(m).contains_key(i) && right.contains_key(i) ==> final(m)[i]@ == old(
+                m,
+            )[i]@.update_shares((old(m)[i].shares() + right[i].shares()) as nat),
         final(m).dom() =~= old(m).dom(),
     decreases right.dom().len(),
 {

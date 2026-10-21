@@ -103,6 +103,7 @@ pub open spec fn pt_idx_spec(addr: InnerAddr, l: usize) -> usize
     upper % 512
 }
 
+#[verifier::prophetic]
 pub open spec fn crosses_page_ens<T: Into<InnerAddr>>(addr: T, size: InnerAddr, ret: bool) -> bool {
     exists_into(addr, |inner| ret == (pfn_spec(inner) != pfn_spec((inner + size - 1) as InnerAddr)))
 }
