@@ -486,6 +486,19 @@ impl VMR {
         }
     }
 
+    /// Removes all mappings from the RBTree
+    pub fn remove_all(&self) {
+        let mut tree = self.tree.lock_write();
+        let mut cursor = tree.front_mut();
+
+        // Each mapping is dropped, and its pages freed, only after its TLB
+        // entries are flushed.
+        while let Some(node) = cursor.remove() {
+            self.unmap_vmm(&node);
+            self.flush_vmm(&node);
+        }
+    }
+
     /// Dump all [`VMM`] mappings in the RBTree. This function is included for
     /// debugging purposes. And should not be called in production code.
     pub fn dump_ranges(&self) {
