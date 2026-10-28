@@ -78,18 +78,15 @@ pub fn sys_write(obj_id: u32, user_addr: usize, bytes: usize) -> Result<u64, Sys
         .map_err(SysCallError::from)
 }
 
-pub fn sys_seek(obj_id: u32, offset: usize, raw_mode: usize) -> Result<u64, SysCallError> {
+pub fn sys_seek(obj_id: u32, offset: i64, whence: u32) -> Result<u64, SysCallError> {
     let fs_obj = obj_get(obj_id.into())?;
     let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
-    let mode = SeekMode::try_from(raw_mode).map_err(|_| SvsmError::FileSystem(FsError::inval()))?;
+    let mode =
+        SeekMode::try_from(whence as usize).map_err(|_| SvsmError::FileSystem(FsError::inval()))?;
 
-    let result = match mode {
-        SeekMode::Absolute => fs_obj.seek_abs(offset),
-        SeekMode::Relative => fs_obj.seek_rel(offset as isize),
-        SeekMode::End => fs_obj.seek_end(offset),
-    };
+    let pos = fs_obj.seek(mode, offset)?;
 
-    result.map(|p| p as u64).map_err(SysCallError::from)
+    Ok(pos as u64)
 }
 
 pub fn sys_truncate(obj_id: u32, length: usize) -> Result<u64, SysCallError> {

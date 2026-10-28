@@ -473,7 +473,11 @@ fn handle_system_call(ctxt: &mut X86ExceptionContext) {
         SysNo::Write => sys_write(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
         SysNo::SvsmExec => sys_exec(ctxt.regs.rdi, ctxt.regs.rsi, ctxt.regs.rdx),
         SysNo::SvsmOpen => sys_open(ctxt.regs.rdi, ctxt.regs.rsi, ctxt.regs.rdx),
-        SysNo::SvsmSeek => sys_seek(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
+        SysNo::Lseek => sys_seek(
+            ctxt.regs.rdi as u32,
+            ctxt.regs.rsi as i64,
+            ctxt.regs.rdx as u32,
+        ),
         SysNo::SvsmUnlink => sys_unlink(ctxt.regs.rdi),
         SysNo::SvsmTruncate => sys_truncate(ctxt.regs.rdi as u32, ctxt.regs.rsi),
         SysNo::SvsmOpendir => sys_opendir(ctxt.regs.rdi),
