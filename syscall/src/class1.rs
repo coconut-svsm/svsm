@@ -6,8 +6,8 @@
 
 use super::call::{SysCallError, syscall1, syscall2, syscall3, syscall4};
 use super::def::{
-    AT_FDCWD, FileFlags, FileModes, O_APPEND, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
-    SeekMode,
+    AT_FDCWD, FileFlags, FileModes, O_APPEND, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_TRUNC,
+    O_WRONLY, SeekMode,
 };
 use super::{DirEnt, Obj, ObjHandle, SysNo};
 use core::ffi::CStr;
@@ -27,11 +27,19 @@ impl Obj for FsObjHandle {
     }
 }
 
+/// Opens a directory with the Linux `openat()` system call and `O_DIRECTORY`.
 pub fn opendir(path: &CStr) -> Result<FsObjHandle, SysCallError> {
-    // SAFETY: SvsmOpendir is supported syscall number by the svsm kernel.
+    // SAFETY: Invokes a system call and does not directly change any memory of
+    // the process.
     unsafe {
-        syscall1(SysNo::SvsmOpendir as u64, path.as_ptr() as u64)
-            .map(|ret| FsObjHandle(ObjHandle::new(ret as u32)))
+        syscall4(
+            SysNo::Openat as u64,
+            AT_FDCWD as u64,
+            path.as_ptr() as u64,
+            (O_RDONLY | O_DIRECTORY).into(),
+            0,
+        )
+        .map(|ret| FsObjHandle(ObjHandle::new(ret as u32)))
     }
 }
 
