@@ -6,7 +6,11 @@
 
 //! Tests for the file system calls.
 
-use userlib::{FileFlags, FileModes, SeekMode, SysCallError, open, read, seek, unlink, write};
+use super::sys::sys3;
+use userlib::{
+    FileFlags, FileModes, SeekMode, SysCallError, SysNo, open, opendir, read, seek, truncate,
+    unlink, write,
+};
 
 /// Checks that seeking follows Linux: the offset is signed and added to the
 /// start, the current position or the end of the file, a negative result is
@@ -57,5 +61,59 @@ fn test_seek() {
     assert_eq!(ret, Ok(4));
 
     drop(file);
+    unlink(path).unwrap();
+}
+
+/// Checks that truncating follows Linux: the file shrinks, or grows with
+/// zeros, the file offset does not change, and the call returns 0 or fails
+/// with EFBIG for a size above the limit and with EINVAL for a negative
+/// length, a file that is not open for writing and a directory.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_truncate() {
+    let path = c"/test_truncate";
+    let modes = FileModes::READ | FileModes::WRITE;
+    let file = open(path, modes, FileFlags::CREATE).unwrap();
+    assert_eq!(write(&file, b"0123456789"), Ok(10));
+
+    assert_eq!(truncate(&file, 4), Ok(0));
+    assert_eq!(seek(&file, 0, SeekMode::End), Ok(4));
+    // The file offset stays where the write left it.
+    assert_eq!(seek(&file, 10, SeekMode::Absolute), Ok(10));
+    assert_eq!(truncate(&file, 2), Ok(0));
+    assert_eq!(seek(&file, 0, SeekMode::Relative), Ok(10));
+
+    assert_eq!(seek(&file, 0, SeekMode::Absolute), Ok(0));
+    let mut buf = [0xffu8; 16];
+    assert_eq!(read(&file, &mut buf), Ok(2));
+    assert_eq!(&buf[..2], b"01");
+
+    // A larger size extends the file with zeros.
+    assert_eq!(truncate(&file, 6), Ok(0));
+    assert_eq!(seek(&file, 0, SeekMode::Absolute), Ok(0));
+    assert_eq!(read(&file, &mut buf), Ok(6));
+    assert_eq!(&buf[..6], b"01\0\0\0\0");
+
+    // The size of a file is limited.
+    assert_eq!(truncate(&file, 1 << 40), Err(SysCallError::EFBIG));
+    assert_eq!(seek(&file, 0, SeekMode::End), Ok(6));
+
+    // A negative length, as a signed value, is invalid, also for a descriptor
+    // that is not open.
+    assert_eq!(truncate(&file, u64::MAX), Err(SysCallError::EINVAL));
+    let ret = sys3(SysNo::Ftruncate, 1000, u64::MAX, 0);
+    assert_eq!(ret, Err(SysCallError::EINVAL));
+    let ret = sys3(SysNo::Ftruncate, 1000, 0, 0);
+    assert_eq!(ret, Err(SysCallError::EBADF));
+    drop(file);
+
+    let file = open(path, FileModes::READ, FileFlags::empty()).unwrap();
+    assert_eq!(truncate(&file, 0), Err(SysCallError::EINVAL));
+    drop(file);
+
+    let dir = opendir(c"/").unwrap();
+    assert_eq!(truncate(&dir, 0), Err(SysCallError::EINVAL));
+    drop(dir);
+
     unlink(path).unwrap();
 }

@@ -48,13 +48,13 @@ sys_numbers! {
     Write = 1,
     Close = 3,
     Lseek = 8,
+    Ftruncate = 77,
     ExitGroup = 231,
     /// Queries the capabilities of the SVSM. Linux has no such call.
     SvsmCapabilities = NR_SVSM_BASE,
     /// TODO: Migrate these syscalls to Linux counterparts.
     SvsmExec = NR_SVSM_BASE + 1,
     SvsmOpen = NR_SVSM_BASE + 2,
-    SvsmTruncate = NR_SVSM_BASE + 4,
     SvsmUnlink = NR_SVSM_BASE + 5,
     SvsmOpendir = NR_SVSM_BASE + 6,
     SvsmReaddir = NR_SVSM_BASE + 7,

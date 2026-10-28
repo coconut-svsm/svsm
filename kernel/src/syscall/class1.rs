@@ -89,14 +89,25 @@ pub fn sys_seek(obj_id: u32, offset: i64, whence: u32) -> Result<u64, SysCallErr
     Ok(pos as u64)
 }
 
-pub fn sys_truncate(obj_id: u32, length: usize) -> Result<u64, SysCallError> {
+pub fn sys_truncate(obj_id: u32, length: i64) -> Result<u64, SysCallError> {
+    // Like on Linux, the length cannot be negative.
+    if length < 0 {
+        return Err(EINVAL);
+    }
+    let length = length as usize;
+
     let fs_obj = obj_get(obj_id.into())?;
     let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
 
-    fs_obj
-        .truncate(length)
-        .map(|l| l as u64)
-        .map_err(SysCallError::from)
+    // Linux reports a descriptor that is not open for writing, or is not a
+    // regular file, as EINVAL.
+    fs_obj.truncate(length).map_err(|e| match e {
+        SvsmError::NotSupported
+        | SvsmError::FileSystem(FsError::ReadOnly | FsError::NotSupported) => EINVAL,
+        e => SysCallError::from(e),
+    })?;
+
+    Ok(0)
 }
 
 pub fn sys_unlink(path: usize) -> Result<u64, SysCallError> {

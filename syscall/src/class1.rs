@@ -105,10 +105,12 @@ pub fn seek(fd: &FsObjHandle, offset: i64, mode: SeekMode) -> Result<u64, SysCal
     }
 }
 
+/// Changes the size of the file like ftruncate(). A larger size extends the
+/// file with zeros, and the file offset does not change.
 pub fn truncate(fd: &FsObjHandle, length: u64) -> Result<u64, SysCallError> {
     // SAFETY: Invokes a system call and does not directly change any memory of
     // the process.
-    unsafe { syscall2(SysNo::SvsmTruncate as u64, fd.id().into(), length) }
+    unsafe { syscall2(SysNo::Ftruncate as u64, fd.id().into(), length) }
 }
 
 pub fn unlink(path: &CStr) -> Result<(), SysCallError> {
