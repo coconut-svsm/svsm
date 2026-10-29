@@ -15,7 +15,7 @@ use crate::error::SvsmError;
 const TSC_INFO_REQ_SIZE: usize = 128;
 
 /// MSG_TSC_INFO_REQ payload format.
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, FromBytes, KnownLayout, Immutable, IntoBytes)]
 pub struct SnpTscInfoRequest {
     /// Reserved, must be zero.
@@ -37,11 +37,11 @@ impl Default for SnpTscInfoRequest {
 }
 
 /// MSG_TSC_INFO_RSP payload format.
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, FromBytes, KnownLayout, Immutable, IntoBytes)]
 pub struct SnpTscInfoResponse {
     status: u32,
-    reserved_04: [u8; 4],
+    reserved_04: u32,
     tsc_scale: u64,
     tsc_offset: u64,
     tsc_factor: u32,
@@ -54,7 +54,7 @@ impl SnpTscInfoResponse {
             return Err(SvsmError::SnpGuestRequest(self.status));
         }
 
-        if self.reserved_04.iter().any(|&x| x != 0) || self.reserved_1c.iter().any(|&x| x != 0) {
+        if self.reserved_04 != 0 || self.reserved_1c.iter().any(|&x| x != 0) {
             return Err(SvsmError::InvalidFormat);
         }
 
