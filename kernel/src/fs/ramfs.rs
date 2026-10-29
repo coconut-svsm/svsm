@@ -18,6 +18,11 @@ use alloc::vec::Vec;
 
 use core::cmp::{max, min};
 
+/// The largest size of a file. The files live in memory, and every page up to
+/// the end of a file is allocated, so this bounds the memory of a single file.
+/// It does not bound the memory of all files together.
+pub const MAX_FILE_SIZE: usize = 64 * 1024 * 1024;
+
 /// Represents an SVSM Ramfile
 #[derive(Debug, Default)]
 struct RawRamFile {
@@ -197,14 +202,22 @@ impl RawRamFile {
         buffer: &dyn Buffer,
         file_offset: usize,
     ) -> Result<usize, SvsmError> {
-        let mut current = file_offset;
-        let mut len = buffer.size();
-        let mut buffer_offset: usize = 0;
-        let capacity = file_offset
-            .checked_add(len)
-            .ok_or(SvsmError::FileSystem(FsError::inval()))?;
+        // An empty write does not need any memory, wherever it is.
+        if buffer.size() == 0 {
+            return Ok(0);
+        }
 
-        self.set_capacity(capacity)?;
+        // Like on Linux, a write that starts at the largest size fails, and
+        // one that crosses it is shortened.
+        if file_offset >= MAX_FILE_SIZE {
+            return Err(SvsmError::FileSystem(FsError::file_too_big()));
+        }
+
+        let mut current = file_offset;
+        let mut len = buffer.size().min(MAX_FILE_SIZE - file_offset);
+        let mut buffer_offset: usize = 0;
+
+        self.set_capacity(file_offset + len)?;
 
         while len > 0 {
             let written = self.write_buffer_to_page(buffer, buffer_offset, current)?;
@@ -546,6 +559,21 @@ mod tests {
             let expected: u8 = if i < 512 { 0xff } else { 0 };
             assert!(*elem == expected);
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_ramfs_file_size_limit() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+
+        let file = RamFile::new();
+
+        // A write at the largest size fails without allocating anything,
+        // and an empty one does nothing wherever it is.
+        let err = file.write(b"x", MAX_FILE_SIZE).unwrap_err();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::FileTooBig)));
+        assert_eq!(file.write(b"", MAX_FILE_SIZE).unwrap(), 0);
+        assert_eq!(file.size(), 0);
     }
 
     #[test]
