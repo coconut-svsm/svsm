@@ -6,12 +6,12 @@
 
 extern crate alloc;
 
-use super::TaskPointer;
+use super::{Task, TaskPointer};
 use crate::address::{Address, VirtAddr};
 use crate::cpu::percpu::current_task;
 use crate::error::SvsmError;
-use crate::fs::{Directory, open_read};
-use crate::mm::vm::VMFileMappingFlags;
+use crate::fs::{Directory, FileHandle, open_read};
+use crate::mm::vm::{VMFileMappingFlags, VMR, VMRMapping};
 use crate::mm::zero_user_mem;
 use crate::mm::{USER_MEM_END, mmap_user};
 use crate::task::{create_user_task, finish_user_task, schedule};
@@ -70,28 +70,76 @@ fn task_name(binary: &str) -> &str {
 /// [`Ok(TaskPointer)`] on success, [`Err(SvsmError)`] on failure.
 pub fn exec(info: UserExecInfo) -> Result<u64, SvsmError> {
     let fh = open_read(&info.binary)?;
-    let file_size = fh.size();
+    let task = current_task();
+    let binary = map_binary(&task, &fh)?;
+    let elf = prepare_elf(&binary, fh.size())?;
+    load_elf(&fh, &elf)
+}
 
-    let current_task = current_task();
-
-    let vstart = current_task.mmap_kernel_guard(
+/// Maps the whole file `fh` into the kernel address space of `task`, to parse
+/// the binary in it before loading it.
+fn map_binary<'a>(task: &'a Task, fh: &FileHandle) -> Result<VMRMapping<&'a VMR>, SvsmError> {
+    task.mmap_kernel_guard(
         VirtAddr::new(0),
-        Some(&fh),
+        Some(fh),
         0,
-        file_size,
+        fh.size(),
         VMFileMappingFlags::Read,
-    )?;
+    )
+}
 
-    // SAFETY: `vstart` has just been mapped using `file_size` as the size,
-    // so it is safe to create a slice of the same size.
-    let buf = unsafe { vstart.to_slice::<u8>(file_size) };
-    let elf_bin = Elf64File::read(buf).map_err(|_| SvsmError::Mem)?;
+/// An ELF binary that was parsed and can be loaded.
+struct PreparedElf<'a> {
+    elf: Elf64File<'a>,
+    virt_base: u64,
+    entry: u64,
+}
 
-    let alloc_info = elf_bin.image_load_vaddr_alloc_info();
+/// Parses the first `len` bytes of a mapped ELF binary and computes its load
+/// base and entry point, for [`load_elf()`] to map it.
+///
+/// # Arguments
+///
+/// * binary: Mapping of the ELF file, from [`map_binary()`].
+/// * len: Size of the ELF file, which may be smaller than the mapping.
+///
+/// # Returns
+///
+/// The parsed binary on success, [`Err(SvsmError)`] on failure.
+fn prepare_elf<'a>(binary: &'a VMRMapping<&VMR>, len: usize) -> Result<PreparedElf<'a>, SvsmError> {
+    if len > binary.size() {
+        return Err(SvsmError::Mem);
+    }
+    // SAFETY: the mapping covers `binary.size()` bytes, which are at least
+    // `len`, and the returned slice borrows `binary`, so the mapping lives as
+    // long as the slice.
+    let buf = unsafe { binary.to_slice::<u8>(len) };
+    let elf = Elf64File::read(buf).map_err(|_| SvsmError::Mem)?;
+
+    let alloc_info = elf.image_load_vaddr_alloc_info();
     let virt_base = alloc_info.range.vaddr_begin;
-    let entry = elf_bin.get_entry(virt_base);
+    let entry = elf.get_entry(virt_base);
 
-    for seg in elf_bin.image_load_segment_iter(virt_base) {
+    Ok(PreparedElf {
+        elf,
+        virt_base,
+        entry,
+    })
+}
+
+/// Loads a parsed user-mode ELF binary into the current tasks address space
+/// and sets up the task stack.
+///
+/// # Arguments
+///
+/// * fh: Handle of the ELF file.
+/// * prep: The binary, parsed with [`prepare_elf()`] from the same file.
+///
+/// # Returns
+///
+/// The entry point of the binary on success, [`Err(SvsmError)`] on failure.
+fn load_elf(fh: &FileHandle, prep: &PreparedElf<'_>) -> Result<u64, SvsmError> {
+    for seg in prep.elf.image_load_segment_iter(prep.virt_base) {
         let virt_start = VirtAddr::from(seg.vaddr_range.vaddr_begin);
         let virt_end = VirtAddr::from(seg.vaddr_range.vaddr_end);
         let file_offset = seg.file_range.offset_begin;
@@ -120,7 +168,7 @@ pub fn exec(info: UserExecInfo) -> Result<u64, SvsmError> {
 
         let map_offset = file_offset - page_offset;
         let file_map_size = file_size + page_offset;
-        mmap_user(map_start, Some(&fh), map_offset, file_map_size, flags)?;
+        mmap_user(map_start, Some(fh), map_offset, file_map_size, flags)?;
 
         let file_map_size_aligned = align_up(file_map_size, PAGE_SIZE);
         let zero_end = file_map_size_aligned.min(mem_map_size);
@@ -144,16 +192,13 @@ pub fn exec(info: UserExecInfo) -> Result<u64, SvsmError> {
         }
     }
 
-    // Make sure the mapping is gone before calling schedule
-    drop(vstart);
-
     // Setup 64k of task stack
     let user_stack_size: usize = 64 * 1024;
     let stack_flags: VMFileMappingFlags = VMFileMappingFlags::Fixed | VMFileMappingFlags::Write;
     let stack_addr = USER_MEM_END - user_stack_size;
     mmap_user(stack_addr, None, 0, user_stack_size, stack_flags)?;
 
-    Ok(entry)
+    Ok(prep.entry)
 }
 
 /// Starts a new task and sets it up for loading and executing a user-mode
