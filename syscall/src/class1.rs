@@ -64,9 +64,7 @@ fn dirent(name: &[u8], d_type: u8) -> DirEnt {
 /// system call. Returns the number of entries stored in `dirents`, which is 0
 /// at the end of the directory.
 pub fn readdir(fs: &FsObjHandle, dirents: &mut [DirEnt]) -> Result<usize, SysCallError> {
-    // Large enough for at least one entry with a name of 255 bytes, NAME_MAX
-    // on Linux. The file system does not limit the length of a name yet, and
-    // the system call fails with EINVAL for an entry that does not fit.
+    // Large enough for at least one entry with a name of maximum length.
     let mut buf = [0u8; 512];
     let mut count = 0;
 

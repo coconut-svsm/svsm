@@ -291,6 +291,35 @@ fn test_open_path_length() {
     );
 }
 
+/// Checks the limit of the length of a name: a name of 255 bytes works, a
+/// longer one fails with ENAMETOOLONG, also with O_CREAT and mkdir().
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_open_name_length() {
+    // The path is a slash, the name and a NUL.
+    let mut path = [b'a'; 258];
+    path[0] = b'/';
+
+    path[257] = 0;
+    let too_long = CStr::from_bytes_with_nul(&path[..258]).unwrap();
+    assert_eq!(
+        raw_open(AT_FDCWD, too_long, O_RDONLY),
+        err(SysCallError::ENAMETOOLONG)
+    );
+    assert_eq!(
+        raw_open(AT_FDCWD, too_long, O_RDWR | O_CREAT),
+        err(SysCallError::ENAMETOOLONG)
+    );
+    assert_eq!(mkdir(too_long), Err(SysCallError::ENAMETOOLONG));
+
+    path[256] = 0;
+    let longest = CStr::from_bytes_with_nul(&path[..257]).unwrap();
+    let fd = raw_open(AT_FDCWD, longest, O_RDWR | O_CREAT);
+    assert!(fd >= 0);
+    raw_close(fd);
+    unlink(longest).unwrap();
+}
+
 /// Checks O_TRUNC and O_APPEND: O_TRUNC empties the file, and with O_APPEND
 /// every write goes to the end of the file, also after seeking to the start.
 #[test]
