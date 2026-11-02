@@ -22,6 +22,7 @@ use crate::address::{Address, VirtAddr};
 use crate::cpu::IrqGuard;
 use crate::cpu::ShadowStackInit;
 use crate::cpu::features::{Feature, cpu_has_feat};
+use crate::cpu::fsbase::FsState;
 use crate::cpu::idt::svsm::{default_return, thread_entry_asm};
 use crate::cpu::irq_state::EFLAGS_IF;
 use crate::cpu::irqs_enable;
@@ -414,6 +415,9 @@ pub struct Task {
 
     /// Keeps the binary of the user program the task runs from being written
     exe: SpinLock<Option<DenyWrite>>,
+
+    /// The FS selector and base of the task
+    fs: SpinLock<FsState>,
 }
 
 // Expose the offsets of critical task fields to assembly.
@@ -653,6 +657,7 @@ impl Task {
             wait_queue: SpinLockIrqSafe::new(WaitQueue::new()),
             exit_status: AtomicU32::new(TaskExitStatus::default().into()),
             exe: SpinLock::new(None),
+            fs: SpinLock::new(FsState::default()),
         });
 
         if args.thread_of.is_none() {
@@ -776,6 +781,48 @@ impl Task {
 
     pub fn get_task_id(&self) -> u32 {
         self.id
+    }
+
+    /// Returns the base address of the FS segment of the running task, as
+    /// user mode may have changed it by loading a selector.
+    pub fn fs_base(&self) -> u64 {
+        debug_assert!(core::ptr::eq(self, Arc::as_ptr(&current_task())));
+        FsState::read().base()
+    }
+
+    /// Sets the base address of the FS segment of the running task, with the
+    /// null selector like Linux. The context switch keeps it with the task.
+    ///
+    /// # Arguments
+    ///
+    /// * `base` - The new base, which must be a user address.
+    ///
+    /// # Returns
+    ///
+    /// `Err(SvsmError::InvalidAddress)` if `base` is not in user memory.
+    pub fn set_fs_base(&self, base: VirtAddr) -> Result<(), SvsmError> {
+        debug_assert!(core::ptr::eq(self, Arc::as_ptr(&current_task())));
+
+        // The MSR faults on a non-canonical value.
+        let state = FsState::with_base(base).ok_or(SvsmError::InvalidAddress)?;
+        // SAFETY: a state made by with_base() has the null selector and a
+        // user base, which is canonical.
+        unsafe { state.load() };
+        Ok(())
+    }
+
+    /// Saves the FS state of the CPU as the state of the task. Called by the
+    /// context switch on the CPU that runs the task, before it switches away.
+    pub(super) fn save_fs(&self) {
+        *self.fs.lock() = FsState::read();
+    }
+
+    /// Loads the saved FS state of the task into the CPU. Called by the
+    /// context switch before it switches to the task.
+    pub(super) fn load_fs(&self) {
+        // SAFETY: the state is the default one, or was read from the CPU by
+        // save_fs(), so its selector can be loaded and its base is canonical.
+        unsafe { self.fs.lock().load() };
     }
 
     pub fn rootdir(&self) -> Arc<dyn Directory> {
