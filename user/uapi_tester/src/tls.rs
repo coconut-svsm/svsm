@@ -4,11 +4,23 @@
 //
 // Author: Mahmoud Nagy Adam <madam@amd.com>
 
-//! Tests for the thread pointer, which Linux programs keep in the FS base.
+//! Tests for the thread pointer, which Linux programs keep in the FS base,
+//! and the thread id.
 
-use super::sys::sys3;
+use super::sys::{sys1, sys3};
 use core::arch::asm;
 use userlib::{ARCH_GET_FS, ARCH_SET_FS, SysCallError, SysNo};
+
+/// Checks that `set_tid_address()` returns the id of the task, which is not 0
+/// and stays the same.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_set_tid_address() {
+    let mut tid_word = 0u32;
+    let tid = sys1(SysNo::SetTidAddress, &raw mut tid_word as u64).unwrap();
+    assert!(tid > 0 && tid < u64::from(u32::MAX));
+    assert_eq!(sys1(SysNo::SetTidAddress, 0), Ok(tid));
+}
 
 /// Reads the first word at the FS base, like the thread pointer of a Linux
 /// program, which points to itself.

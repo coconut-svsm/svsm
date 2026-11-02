@@ -56,6 +56,7 @@ sys_numbers! {
     Unlink = 87,
     ArchPrctl = 158,
     Getdents64 = 217,
+    SetTidAddress = 218,
     ExitGroup = 231,
     Openat = 257,
     Mkdirat = 258,
