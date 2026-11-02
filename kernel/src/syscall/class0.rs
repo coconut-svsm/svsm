@@ -134,6 +134,15 @@ pub fn sys_arch_prctl(code: usize, addr: usize) -> Result<u64, SysCallError> {
     Ok(0)
 }
 
+/// Handles `set_tid_address(tidptr)` and returns the id of the calling task.
+///
+/// Linux clears the word at `tidptr` and wakes a futex on it when the thread
+/// exits, for the C library to join threads. The SVSM has no user threads, so
+/// the pointer is ignored.
+pub fn sys_set_tid_address(_tidptr: usize) -> Result<u64, SysCallError> {
+    Ok(current_task().get_task_id().into())
+}
+
 pub fn sys_close(obj_id: u32) -> Result<u64, SysCallError> {
     obj_close(obj_id.into())?;
     Ok(0)
