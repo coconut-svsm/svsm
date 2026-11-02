@@ -49,6 +49,7 @@ sys_numbers! {
     Open = 2,
     Close = 3,
     Lseek = 8,
+    Writev = 20,
     Execve = 59,
     Ftruncate = 77,
     Mkdir = 83,

@@ -466,6 +466,7 @@ fn handle_system_call(ctxt: &mut X86ExceptionContext) {
     };
 
     ctxt.regs.rax = match nr {
+        SysNo::Writev => sys_writev(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
         SysNo::ArchPrctl => sys_arch_prctl(ctxt.regs.rdi, ctxt.regs.rsi),
         SysNo::SetTidAddress => sys_set_tid_address(ctxt.regs.rdi),
         SysNo::ExitGroup => sys_exit(ctxt.regs.rdi as u32),
