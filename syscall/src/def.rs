@@ -86,6 +86,10 @@ pub const AT_RANDOM: u64 = 25;
 /// Address of the path name of the program
 pub const AT_EXECFN: u64 = 31;
 
+/// Code of `arch_prctl()` that sets the base of the FS segment, which holds
+/// the thread-local storage of a Linux program
+pub const ARCH_SET_FS: u64 = 0x1002;
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes)]
 pub enum FileType {

@@ -54,6 +54,7 @@ sys_numbers! {
     Mkdir = 83,
     Rmdir = 84,
     Unlink = 87,
+    ArchPrctl = 158,
     Getdents64 = 217,
     ExitGroup = 231,
     Openat = 257,
