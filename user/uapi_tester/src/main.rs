@@ -40,6 +40,9 @@ mod sys;
 mod syscall;
 
 #[cfg(test)]
+mod tls;
+
+#[cfg(test)]
 mod tests {
     static mut SOME_BSS_DATA: [u64; 128] = [0; 128];
     static mut SOME_DATA: [u64; 128] = [0x01; 128];

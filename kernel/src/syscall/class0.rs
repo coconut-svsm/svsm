@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use super::obj::{ObjHandle, obj_add, obj_close, obj_get};
-use crate::address::VirtAddr;
+use crate::address::{Address, VirtAddr};
 use crate::cpu::X86ExceptionContext;
 use crate::cpu::percpu::current_task;
 use crate::error::SvsmError;
@@ -15,10 +15,12 @@ use crate::fs::{
     DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, create_file_root, lookup_root,
     mkdir_root, rmdir_root, unlink_root,
 };
+use crate::mm::USER_MEM_END;
 use crate::mm::guestmem::{UserPtr, copy_to_user};
 use crate::task::terminate;
 use crate::task::{ARG_MAX, TaskExitStatus};
 use crate::task::{exec_current, open_exec};
+use crate::types::PAGE_SIZE;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -106,6 +108,24 @@ pub fn sys_exec(
     // cleared, so the result is 0.
     exec_current(ctxt, file, path, argv, envp)?;
 
+    Ok(0)
+}
+
+/// Handles `arch_prctl(code, addr)`. Only `ARCH_SET_FS` is supported, which
+/// sets the base of the FS segment of the task to `addr`, a user address.
+pub fn sys_arch_prctl(code: usize, addr: usize) -> Result<u64, SysCallError> {
+    // The code is an `int`.
+    if u64::from(code as u32) != ARCH_SET_FS {
+        return Err(SysCallError::EINVAL);
+    }
+
+    // Refuse a base in the last page of user memory or above. Compare the
+    // raw address, as converting it would make a non-canonical one canonical.
+    if addr >= (USER_MEM_END - PAGE_SIZE).bits() {
+        return Err(SysCallError::EPERM);
+    }
+
+    current_task().set_fs_base(VirtAddr::from(addr))?;
     Ok(0)
 }
 
