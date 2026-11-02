@@ -86,6 +86,19 @@ pub const AT_RANDOM: u64 = 25;
 /// Address of the path name of the program
 pub const AT_EXECFN: u64 = 31;
 
+/// Maximum number of buffers of a vectored read or write
+pub const UIO_MAXIOV: usize = 1024;
+
+/// A buffer of `writev()`, which works like Linux `struct iovec`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct IoVec {
+    /// Start of the buffer
+    pub iov_base: u64,
+    /// Length of the buffer in bytes
+    pub iov_len: u64,
+}
+
 /// Code of `arch_prctl()` that sets the base of the FS segment, which holds
 /// the thread-local storage of a Linux program
 pub const ARCH_SET_FS: u64 = 0x1002;

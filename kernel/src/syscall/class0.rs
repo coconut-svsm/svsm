@@ -12,8 +12,8 @@ use crate::cpu::X86ExceptionContext;
 use crate::cpu::percpu::current_task;
 use crate::error::SvsmError;
 use crate::fs::{
-    DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, create_file_root, lookup_root,
-    mkdir_root, rmdir_root, unlink_root,
+    DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, UserIoVecBuffer, create_file_root,
+    lookup_root, mkdir_root, rmdir_root, unlink_root,
 };
 use crate::mm::USER_MEM_END;
 use crate::mm::guestmem::{UserPtr, copy_to_user};
@@ -281,6 +281,61 @@ pub fn sys_write(obj_id: u32, user_addr: usize, bytes: usize) -> Result<u64, Sys
             SvsmError::FileSystem(FsError::IsDir) => EBADF,
             err => SysCallError::from(err),
         })
+}
+
+/// Most bytes one write transfers: the largest page-aligned length that fits
+/// a signed 32-bit value.
+const MAX_RW_COUNT: usize = (1 << 31) - PAGE_SIZE;
+
+/// Handles `writev(fd, iov, iovcnt)`: writes the `iovcnt` buffers described
+/// at `iov` one after the other, as one write, and returns the number of
+/// bytes written.
+///
+/// The total is capped at `MAX_RW_COUNT`.
+pub fn sys_writev(obj_id: u32, iov: usize, iovcnt: usize) -> Result<u64, SysCallError> {
+    let fs_obj = obj_get(obj_id.into())?;
+    let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
+
+    // A directory is not open for writing.
+    let write_err = |err| match err {
+        SvsmError::FileSystem(FsError::IsDir) => EBADF,
+        err => SysCallError::from(err),
+    };
+    fs_obj.check_write().map_err(write_err)?;
+    if iovcnt > UIO_MAXIOV {
+        return Err(EINVAL);
+    }
+    if iovcnt == 0 {
+        return Ok(0);
+    }
+
+    // Copy the descriptions
+    let mut iovs = vec![IoVec::default(); iovcnt];
+    UserPtr::<[IoVec]>::new(VirtAddr::from(iov), iovcnt)?.read_to_slice(&mut iovs)?;
+
+    let mut total = 0;
+    let mut segments = Vec::with_capacity(iovcnt);
+    for v in &iovs {
+        // A length is a signed value on Linux.
+        if i64::try_from(v.iov_len).is_err() {
+            return Err(EINVAL);
+        }
+        // VirtAddr::from() would make a non-canonical address canonical.
+        let addr = VirtAddr::from(v.iov_base);
+        if u64::from(addr) != v.iov_base {
+            return Err(SysCallError::EFAULT);
+        }
+        // The buffers after the cap are shortened.
+        let len = (v.iov_len as usize).min(MAX_RW_COUNT - total);
+        total += len;
+        segments.push((addr, len));
+    }
+    let buffer = UserIoVecBuffer::new(segments)?;
+
+    fs_obj
+        .write_buffer(&buffer)
+        .map(|b| b as u64)
+        .map_err(write_err)
 }
 
 pub fn sys_seek(obj_id: u32, offset: i64, whence: u32) -> Result<u64, SysCallError> {

@@ -125,7 +125,7 @@ impl FileHandle {
         }
     }
 
-    fn check_write(&self) -> Result<(), SvsmError> {
+    pub(super) fn check_write(&self) -> Result<(), SvsmError> {
         if !self.write {
             Err(SvsmError::FileSystem(FsError::read_only()))
         } else {
