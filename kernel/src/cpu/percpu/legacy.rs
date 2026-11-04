@@ -30,7 +30,8 @@ use crate::locking::{
     LockGuard, RWLock, RWLockIrqSafe, ReadLockGuardIrqSafe, SpinLock, WriteLockGuardIrqSafe,
 };
 use crate::mm::pagetable::{
-    PTEntryFlags, PageTable, init_percpu_pgtable, load_initial_pgtable, with_pgtable_mut,
+    PTEntryFlags, PageTable, init_percpu_pgtable, init_temp_selfmap, load_initial_pgtable,
+    with_pgtable_mut,
 };
 use crate::mm::virtualrange::{init_vrange_2m, init_vrange_4k};
 use crate::mm::vm::{
@@ -603,6 +604,7 @@ impl PerCpu {
         init_isst(double_fault_shadow_stack());
         init_vrange_4k();
         init_vrange_2m();
+        init_temp_selfmap();
     }
 
     // Setup code which needs to run on the target CPU
