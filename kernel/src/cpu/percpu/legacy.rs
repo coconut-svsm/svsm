@@ -523,16 +523,17 @@ impl PerCpu {
         Ok(())
     }
 
-    fn finish_page_table(&self, pgtable: &mut PageTable) {
-        self.vm_range.populate(pgtable);
-    }
-
     pub fn dump_vm_ranges(&self) {
         self.vm_range.dump_ranges();
     }
 
     pub fn setup(&self, mut pgtable: PageBox<PageTable>) -> Result<PerCpuSetup, SvsmError> {
         self.init_page_table()?;
+
+        // Populate the per-CPU range in the page table before mapping into it.
+        // For the BSP, this is the active page table, so the mappings below
+        // are made through it.
+        self.vm_range.populate(&mut pgtable);
 
         // Map PerCpu data in own page-table
         self.map_self()?;
@@ -561,8 +562,6 @@ impl PerCpu {
         let double_fault_shadow = cpu_has_feat(Feature::CetSS)
             .then(|| self.allocate_isst_shadow_stacks())
             .transpose()?;
-
-        self.finish_page_table(&mut pgtable);
 
         Ok(PerCpuSetup {
             pgtable,
