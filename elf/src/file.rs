@@ -725,4 +725,49 @@ impl<'a> Elf64File<'a> {
             .e_entry
             .wrapping_add(self.load_base(image_load_addr))
     }
+
+    /// Retrieves the virtual address of the program header table in the
+    /// loaded ELF image.
+    ///
+    /// The table is part of the loaded image only if the file content of a
+    /// `PT_LOAD` segment contains all of it.
+    ///
+    /// # Arguments
+    ///
+    /// * `image_load_addr` - The virtual address where the ELF image is loaded in memory.
+    ///
+    /// # Returns
+    ///
+    /// The virtual address of the first program header, or [`None`] if the
+    /// table is empty or no `PT_LOAD` segment contains it.
+    pub fn phdrs_vaddr(&self, image_load_addr: Elf64Addr) -> Option<Elf64Addr> {
+        let hdr = &self.elf_hdr;
+        if hdr.e_phnum == 0 {
+            return None;
+        }
+
+        // Where the program header table is in the file.
+        let table_size = Elf64Xword::from(hdr.e_phnum) * Elf64Xword::from(hdr.e_phentsize);
+        let table = Elf64FileRange::try_from((hdr.e_phoff, table_size)).ok()?;
+
+        // The PT_LOAD segment whose file contents hold the whole table.
+        let segment = (0..hdr.e_phnum).map(|i| self.read_phdr(i)).find(|phdr| {
+            let contents = phdr.file_range();
+            phdr.p_type == Elf64Phdr::PT_LOAD
+                && phdr.p_filesz != 0
+                && contents.offset_begin <= table.offset_begin
+                && table.offset_end <= contents.offset_end
+        })?;
+
+        // The segment is loaded as it is in the file, so the table is at the
+        // same distance from the start of the segment in memory.
+        let offset =
+            Elf64Addr::try_from(table.offset_begin - segment.file_range().offset_begin).ok()?;
+        Some(
+            segment
+                .p_vaddr
+                .wrapping_add(offset)
+                .wrapping_add(self.load_base(image_load_addr)),
+        )
+    }
 }
