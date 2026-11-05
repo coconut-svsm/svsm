@@ -1222,7 +1222,7 @@ unsafe fn run_user_task(info_ptr: *mut UserExecInfo, _unused: u64, ctxt: &mut X8
         Ok(e) => e,
         Err(e) => {
             log::error!("Failed to load ELF binary: {e:?}");
-            terminate(None);
+            terminate(Some(TaskExitStatus::Exited(127)));
         }
     };
 
@@ -1272,9 +1272,22 @@ fn task_exit() {
 
 #[cfg(all(test, test_in_svsm))]
 mod tests {
-    use crate::task::{KernelThreadStartInfo, start_kernel_task, wait_for_termination};
+    use crate::fs::opendir;
+    use crate::task::{
+        KernelThreadStartInfo, TaskExitStatus, exec_user, start_kernel_task, wait_for_termination,
+    };
     use core::arch::asm;
     use core::arch::global_asm;
+
+    /// Checks that a user task whose binary cannot be loaded does not end
+    /// with the status of success.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_exec_failure_exit_status() {
+        let task = exec_user("/does-not-exist", opendir("/").unwrap()).unwrap();
+        wait_for_termination(task.clone());
+        assert_eq!(task.get_exit_status().unwrap(), TaskExitStatus::Exited(127));
+    }
 
     #[test]
     #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
