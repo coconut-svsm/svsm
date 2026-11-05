@@ -5,6 +5,7 @@
 // Author: Roy Hopkins <rhopkins@suse.de>
 
 mod exec;
+mod initstack;
 mod pcid;
 mod schedule;
 mod task_mm;
@@ -25,4 +26,5 @@ pub use tasks::{
 };
 
 pub use exec::{UserExecInfo, exec_current, exec_user};
+pub use initstack::InitialStack;
 pub use waiting::WaitQueue;
