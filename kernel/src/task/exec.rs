@@ -6,22 +6,30 @@
 
 extern crate alloc;
 
+use super::initstack::{AT_RANDOM_SIZE, InitialStack};
 use super::tasks::init_user_context;
 use super::{Task, TaskPointer};
 use crate::address::{Address, VirtAddr};
 use crate::cpu::X86ExceptionContext;
 use crate::cpu::percpu::current_task;
+use crate::crypto::get_svsm_rng;
 use crate::error::SvsmError;
 use crate::fs::{Directory, FileHandle, open_read, open_root};
 use crate::mm::vm::{VMFileMappingFlags, VMR, VMRMapping};
-use crate::mm::zero_user_mem;
-use crate::mm::{USER_MEM_END, mmap_user};
+use crate::mm::{USER_MEM_END, copy_to_user, mmap_user, zero_user_mem};
 use crate::task::{TaskExitStatus, create_user_task, finish_user_task, schedule, terminate};
 use crate::types::PAGE_SIZE;
 use crate::utils::align_up;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
+use cocoon_tpm_crypto::{EmptyCryptoIoSlices, rng::RngCore};
+use cocoon_tpm_utils_common::io_slices::{self, IoSlicesIterCommon as _};
 use elf::{Elf64File, Elf64PhdrFlags};
+use syscall::{
+    AT_EGID, AT_ENTRY, AT_EUID, AT_GID, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM, AT_SECURE, AT_UID,
+};
+use zerocopy::IntoBytes;
 
 use alloc::string::String;
 
@@ -60,6 +68,28 @@ fn task_name(binary: &str) -> &str {
     }
 }
 
+/// Size of the stack of a user task
+const USER_STACK_SIZE: usize = 64 * 1024;
+
+/// Returns the bytes that `AT_RANDOM` points to, which a C library uses for
+/// its stack canary and pointer guards.
+fn at_random_bytes() -> Result<[u8; AT_RANDOM_SIZE], SvsmError> {
+    let mut bytes = [0u8; AT_RANDOM_SIZE];
+    let mut rng = get_svsm_rng().map_err(|e| {
+        log::error!("Failed to get an RNG for AT_RANDOM: {e:?}");
+        SvsmError::Mem
+    })?;
+    rng.generate::<_, EmptyCryptoIoSlices>(
+        io_slices::SingletonIoSliceMut::new(&mut bytes).map_infallible_err(),
+        None,
+    )
+    .map_err(|e| {
+        log::error!("Failed to generate AT_RANDOM: {e:?}");
+        SvsmError::Mem
+    })?;
+    Ok(bytes)
+}
+
 /// Loads and executes an user-mode ELF binary into the current tasks address
 /// space.
 ///
@@ -69,12 +99,13 @@ fn task_name(binary: &str) -> &str {
 ///
 /// # Returns
 ///
-/// [`Ok(TaskPointer)`] on success, [`Err(SvsmError)`] on failure.
-pub fn exec(info: UserExecInfo) -> Result<u64, SvsmError> {
+/// The entry point and the initial stack pointer on success,
+/// [`Err(SvsmError)`] on failure.
+pub fn exec(info: UserExecInfo) -> Result<(u64, VirtAddr), SvsmError> {
     let fh = open_read(&info.binary)?;
     let task = current_task();
     let binary = map_binary(&task, &fh)?;
-    let elf = prepare_elf(&binary, fh.size())?;
+    let elf = prepare_elf(&binary, fh.size(), info.binary.as_bytes())?;
     load_elf(&fh, &elf)
 }
 
@@ -99,20 +130,26 @@ struct PreparedElf<'a> {
     elf: Elf64File<'a>,
     virt_base: u64,
     entry: u64,
+    stack: InitialStack,
 }
 
 /// Parses the first `len` bytes of a mapped ELF binary and computes its load
-/// base and entry point, for [`load_elf()`] to map it.
+/// base, entry point and lays out its initial stack, for [`load_elf()`] to map it.
 ///
 /// # Arguments
 ///
 /// * binary: Mapping of the ELF file, from [`map_binary()`].
 /// * len: Size of the ELF file, which may be smaller than the mapping.
+/// * path: Path of the binary, as passed to the program.
 ///
 /// # Returns
 ///
 /// The parsed binary on success, [`Err(SvsmError)`] on failure.
-fn prepare_elf<'a>(binary: &'a VMRMapping<&VMR>, len: usize) -> Result<PreparedElf<'a>, SvsmError> {
+fn prepare_elf<'a>(
+    binary: &'a VMRMapping<&VMR>,
+    len: usize,
+    path: &[u8],
+) -> Result<PreparedElf<'a>, SvsmError> {
     if len > binary.size() {
         return Err(SvsmError::Mem);
     }
@@ -126,15 +163,48 @@ fn prepare_elf<'a>(binary: &'a VMRMapping<&VMR>, len: usize) -> Result<PreparedE
     let virt_base = alloc_info.range.vaddr_begin;
     let entry = elf.get_entry(virt_base);
 
+    let mut aux = Vec::new();
+    // Like Linux, there are no program headers for the program to find if no
+    // segment loads them.
+    if let Some(phdrs) = elf.phdrs_vaddr(virt_base) {
+        aux.extend_from_slice(&[
+            (AT_PHDR, phdrs),
+            (AT_PHENT, u64::from(elf.elf_hdr.e_phentsize)),
+            (AT_PHNUM, u64::from(elf.elf_hdr.e_phnum)),
+        ]);
+    }
+    aux.extend_from_slice(&[
+        (AT_PAGESZ, PAGE_SIZE as u64),
+        (AT_ENTRY, entry),
+        (AT_UID, 0),
+        (AT_EUID, 0),
+        (AT_GID, 0),
+        (AT_EGID, 0),
+        (AT_SECURE, 0),
+    ]);
+
+    // Like Linux, the arguments and the environment may use a quarter of the
+    // stack.
+    let stack = InitialStack::new(
+        USER_MEM_END,
+        USER_STACK_SIZE / 4,
+        &[path],
+        &[],
+        path,
+        &aux,
+        &at_random_bytes()?,
+    )?;
+
     Ok(PreparedElf {
         elf,
         virt_base,
         entry,
+        stack,
     })
 }
 
 /// Loads a parsed user-mode ELF binary into the current tasks address space
-/// and sets up the task stack.
+/// and sets up the task stack with the initial stack of the binary.
 ///
 /// # Arguments
 ///
@@ -143,8 +213,9 @@ fn prepare_elf<'a>(binary: &'a VMRMapping<&VMR>, len: usize) -> Result<PreparedE
 ///
 /// # Returns
 ///
-/// The entry point of the binary on success, [`Err(SvsmError)`] on failure.
-fn load_elf(fh: &FileHandle, prep: &PreparedElf<'_>) -> Result<u64, SvsmError> {
+/// The entry point and the initial stack pointer on success,
+/// [`Err(SvsmError)`] on failure.
+fn load_elf(fh: &FileHandle, prep: &PreparedElf<'_>) -> Result<(u64, VirtAddr), SvsmError> {
     for seg in prep.elf.image_load_segment_iter(prep.virt_base) {
         let virt_start = VirtAddr::from(seg.vaddr_range.vaddr_begin);
         let virt_end = VirtAddr::from(seg.vaddr_range.vaddr_end);
@@ -198,13 +269,17 @@ fn load_elf(fh: &FileHandle, prep: &PreparedElf<'_>) -> Result<u64, SvsmError> {
         }
     }
 
-    // Setup 64k of task stack
-    let user_stack_size: usize = 64 * 1024;
     let stack_flags: VMFileMappingFlags = VMFileMappingFlags::Fixed | VMFileMappingFlags::Write;
-    let stack_addr = USER_MEM_END - user_stack_size;
-    mmap_user(stack_addr, None, 0, user_stack_size, stack_flags)?;
+    let stack_addr = USER_MEM_END - USER_STACK_SIZE;
+    mmap_user(stack_addr, None, 0, USER_STACK_SIZE, stack_flags)?;
 
-    Ok(prep.entry)
+    // The stack is new and zeroed, so the padding between the two parts is
+    // already zero.
+    let stack = &prep.stack;
+    copy_to_user(stack.words.as_bytes(), stack.sp)?;
+    copy_to_user(&stack.data, stack.data_addr)?;
+
+    Ok((prep.entry, stack.sp))
 }
 
 /// How [`exec_current()`] failed.
@@ -245,10 +320,10 @@ fn replace_program(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), E
     let task = current_task();
     let fh = open_root(task.rootdir(), &path, true, false).map_err(ExecError::Recoverable)?;
     let binary = map_binary(&task, &fh).map_err(ExecError::Recoverable)?;
-    let elf = prepare_elf(&binary, fh.size()).map_err(ExecError::Recoverable)?;
+    let elf = prepare_elf(&binary, fh.size(), path.as_bytes()).map_err(ExecError::Recoverable)?;
 
     // The old program cannot be resumed after this point.
-    let entry = task
+    let (entry, sp) = task
         .munmap_user_all()
         .and_then(|()| load_elf(&fh, &elf))
         .map_err(|err| {
@@ -257,7 +332,7 @@ fn replace_program(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), E
         })?;
 
     task.reset_fpu_state();
-    init_user_context(ctxt, entry);
+    init_user_context(ctxt, entry, sp);
     Ok(())
 }
 

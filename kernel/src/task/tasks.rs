@@ -1218,7 +1218,7 @@ unsafe fn run_user_task(info_ptr: *mut UserExecInfo, _unused: u64, ctxt: &mut X8
     // allocate_utask_stack() to move ownership to a new process.
     let info = unsafe { Box::from_raw(info_ptr) };
 
-    let entry = match exec(*info) {
+    let (entry, sp) = match exec(*info) {
         Ok(e) => e,
         Err(e) => {
             log::error!("Failed to load ELF binary: {e:?}");
@@ -1226,28 +1226,29 @@ unsafe fn run_user_task(info_ptr: *mut UserExecInfo, _unused: u64, ctxt: &mut X8
         }
     };
 
-    init_user_context(ctxt, entry);
+    init_user_context(ctxt, entry, sp);
 }
 
 /// Prepares an exception context for entering a newly loaded user-mode
-/// program, with cleared general purpose registers and the stack pointer at
-/// the top of the task stack.
+/// program, with cleared general purpose registers.
 ///
 /// # Arguments
 ///
 /// * `ctxt` - The context used for the return to user mode.
 /// * `entry` - The entry point of the program.
-pub(super) fn init_user_context(ctxt: &mut X86ExceptionContext, entry: u64) {
+/// * `sp` - The initial stack pointer of the program.
+pub(super) fn init_user_context(ctxt: &mut X86ExceptionContext, entry: u64, sp: VirtAddr) {
     ctxt.regs = X86GeneralRegs::default();
     ctxt.frame = X86InterruptFrame {
         rip: entry as usize,
         cs: (SVSM_USER_CS | SVSM_USER_CPL).into(),
         flags: EFLAGS_INIT | EFLAGS_IF,
-        rsp: (USER_MEM_END - 8).into(),
+        rsp: sp.into(),
         ss: (SVSM_USER_DS | SVSM_USER_CPL).into(),
     };
 
-    debug_assert!(is_aligned(ctxt.frame.rsp + 8, 16));
+    // Like on Linux, the stack pointer points to argc and is 16-byte aligned.
+    debug_assert!(is_aligned(ctxt.frame.rsp, 16));
 }
 
 /// # Safety

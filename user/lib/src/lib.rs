@@ -24,8 +24,26 @@ pub use testing::*;
 macro_rules! declare_main {
     ($path:path) => {
         const _: () = {
+            /// Entry point of the program. The stack pointer is not aligned
+            /// like at the start of a function, so align it and call
+            /// `launch_module()`. Clear the frame pointer to end the chain of
+            /// frames.
+            // SAFETY: the function only aligns the stack and calls a function
+            // that does not return, which is valid with any stack pointer
+            // into the mapped stack.
+            #[unsafe(naked)]
             #[unsafe(export_name = "_start")]
-            pub extern "C" fn launch_module() -> ! {
+            pub extern "C" fn start() -> ! {
+                core::arch::naked_asm!(
+                    "xor ebp, ebp",
+                    "and rsp, -16",
+                    "call {launch}",
+                    "ud2",
+                    launch = sym launch_module,
+                );
+            }
+
+            extern "C" fn launch_module() -> ! {
                 $crate::install_logger();
                 let main_fn: fn() -> u32 = $path;
                 let ret = main_fn();
