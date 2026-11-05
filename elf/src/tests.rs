@@ -199,3 +199,70 @@ fn test_elf64_load_segments() {
     assert_eq!(total_range.vaddr_begin, 0x1000);
     assert_eq!(total_range.vaddr_end, 0x4000);
 }
+
+/// Builds an ELF file of 0x200 bytes with the given program headers, each a
+/// tuple of the type, the file offset, the virtual address, the file size and
+/// the memory size. The program header table starts at offset 64.
+fn elf_with_phdrs(
+    phdrs: &[(Elf64Word, Elf64Off, Elf64Addr, Elf64Xword, Elf64Xword)],
+) -> [u8; 0x200] {
+    let mut buf = [0u8; 0x200];
+    buf[..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // ET_EXEC, EM_X86_64, EV_CURRENT
+    buf[16..18].copy_from_slice(&2u16.to_le_bytes());
+    buf[18..20].copy_from_slice(&62u16.to_le_bytes());
+    buf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    buf[32..40].copy_from_slice(&64u64.to_le_bytes());
+    buf[54..56].copy_from_slice(&56u16.to_le_bytes());
+    buf[56..58].copy_from_slice(&(phdrs.len() as u16).to_le_bytes());
+    buf[58..60].copy_from_slice(&64u16.to_le_bytes());
+    for (i, &(p_type, offset, vaddr, filesz, memsz)) in phdrs.iter().enumerate() {
+        let phdr = &mut buf[64 + i * 56..64 + (i + 1) * 56];
+        phdr[0..4].copy_from_slice(&p_type.to_le_bytes());
+        phdr[8..16].copy_from_slice(&offset.to_le_bytes());
+        phdr[16..24].copy_from_slice(&vaddr.to_le_bytes());
+        phdr[32..40].copy_from_slice(&filesz.to_le_bytes());
+        phdr[40..48].copy_from_slice(&memsz.to_le_bytes());
+    }
+    buf
+}
+
+#[test]
+fn test_elf64_phdrs_vaddr() {
+    // The first segment maps the start of the file, so it contains the table.
+    let buf = elf_with_phdrs(&[
+        (Elf64Phdr::PT_LOAD, 0, 0x40_0000, 0x200, 0x200),
+        (Elf64Phdr::PT_LOAD, 0, 0x40_1000, 0, 0x1000),
+    ]);
+    let elf = Elf64File::read(&buf).unwrap();
+    assert_eq!(elf.phdrs_vaddr(0x40_0000), Some(0x40_0040));
+
+    // A segment that starts in the middle of the table.
+    let buf = elf_with_phdrs(&[
+        (Elf64Phdr::PT_LOAD, 0x80, 0x40_0080, 0x180, 0x180),
+        (Elf64Phdr::PT_NULL, 0, 0, 0, 0),
+    ]);
+    let elf = Elf64File::read(&buf).unwrap();
+    assert_eq!(elf.phdrs_vaddr(0x40_0000), None);
+
+    // A segment that ends in the middle of the table.
+    let buf = elf_with_phdrs(&[
+        (Elf64Phdr::PT_LOAD, 0, 0x40_0000, 0x80, 0x1000),
+        (Elf64Phdr::PT_NULL, 0, 0, 0, 0),
+    ]);
+    let elf = Elf64File::read(&buf).unwrap();
+    assert_eq!(elf.phdrs_vaddr(0x40_0000), None);
+
+    // A segment that is not loaded does not count.
+    let buf = elf_with_phdrs(&[
+        (Elf64Phdr::PT_LOAD, 0x100, 0x40_0100, 0x100, 0x100),
+        (Elf64Phdr::PT_NOTE, 0, 0, 0x200, 0),
+    ]);
+    let elf = Elf64File::read(&buf).unwrap();
+    assert_eq!(elf.phdrs_vaddr(0x40_0000), None);
+
+    // Without program headers there is no table.
+    let buf = elf_with_phdrs(&[]);
+    let elf = Elf64File::read(&buf).unwrap();
+    assert_eq!(elf.phdrs_vaddr(0x40_0000), None);
+}
