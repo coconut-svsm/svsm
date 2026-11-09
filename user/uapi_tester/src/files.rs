@@ -731,3 +731,52 @@ fn test_legacy_path_calls() {
     assert_eq!(sys1(SysNo::Unlink, file.as_ptr() as u64), Ok(0));
     assert_eq!(sys1(SysNo::Rmdir, dir.as_ptr() as u64), Ok(0));
 }
+
+/// Checks that a path that ends with a slash refers to a directory, like on
+/// Linux: a file cannot be opened or removed with it, and neither can a file
+/// be created with it.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_trailing_slash() {
+    let dir = c"/test_trailing_slash/";
+    let file = c"/test_trailing_slash/file";
+
+    assert_eq!(mkdir(dir), Ok(()));
+    let fd = raw_open(AT_FDCWD, file, O_RDWR | O_CREAT);
+    assert!(fd >= 0);
+    raw_close(fd);
+
+    let fd = raw_open(AT_FDCWD, dir, O_RDONLY);
+    assert!(fd >= 0);
+    raw_close(fd);
+    assert_eq!(
+        raw_open(AT_FDCWD, c"/test_trailing_slash/file/", O_RDONLY),
+        err(SysCallError::ENOTDIR)
+    );
+    assert_eq!(
+        raw_open(AT_FDCWD, c"/test_trailing_slash/new/", O_RDWR | O_CREAT),
+        err(SysCallError::EISDIR)
+    );
+    assert_eq!(
+        raw_open(AT_FDCWD, c"/test_trailing_slash/new", O_RDONLY),
+        err(SysCallError::ENOENT)
+    );
+
+    assert_eq!(
+        unlink(c"/test_trailing_slash/file/"),
+        Err(SysCallError::ENOTDIR)
+    );
+    assert_eq!(unlink(dir), Err(SysCallError::EISDIR));
+    assert_eq!(unlink(c"/test_trailing_slash/"), Err(SysCallError::EISDIR));
+    assert_eq!(
+        unlink(c"/test_trailing_slash/new/"),
+        Err(SysCallError::ENOENT)
+    );
+    assert_eq!(
+        rmdir(c"/test_trailing_slash/file/"),
+        Err(SysCallError::ENOTDIR)
+    );
+
+    unlink(file).unwrap();
+    rmdir(dir).unwrap();
+}
