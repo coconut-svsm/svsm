@@ -68,8 +68,15 @@ pub fn sys_open(dirfd: i32, path: usize, flags: u32, _mode: u32) -> Result<u64, 
     if create && flags & O_DIRECTORY != 0 {
         return Err(EINVAL);
     }
+    // Like on Linux, a path that ends with a slash refers to a directory.
+    let dir_only = flags & O_DIRECTORY != 0 || path.ends_with('/');
 
     let entry = match lookup_root(base.clone(), &path) {
+        // Neither can a directory be created by opening it, nor can a file
+        // be named like a directory.
+        Ok(_) | Err(SvsmError::FileSystem(FsError::FileNotFound)) if create && dir_only => {
+            return Err(EISDIR);
+        }
         Ok(_) if create && flags & O_EXCL != 0 => return Err(EEXIST),
         Ok(entry) => entry,
         Err(SvsmError::FileSystem(FsError::FileNotFound)) if create => {
@@ -89,7 +96,7 @@ pub fn sys_open(dirfd: i32, path: usize, flags: u32, _mode: u32) -> Result<u64, 
     let obj = match entry {
         DirEntry::Directory(_) if write || create || flags & O_TRUNC != 0 => return Err(EISDIR),
         DirEntry::Directory(dir) => FsObj::new_dir(&dir),
-        DirEntry::File(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
+        DirEntry::File(_) if dir_only => return Err(ENOTDIR),
         DirEntry::File(file) => {
             // Like on Linux, O_TRUNC truncates the file even if it is
             // opened for reading only.
@@ -180,6 +187,15 @@ pub fn sys_unlink(dirfd: i32, path: usize, flags: u32) -> Result<u64, SysCallErr
     if flags & AT_REMOVEDIR != 0 {
         rmdir_root(base, &path)?;
     } else {
+        // Like on Linux, a path that ends with a slash refers to a directory,
+        // so nothing is removed with it: a directory is EISDIR and a file
+        // ENOTDIR.
+        if path.ends_with('/') {
+            return Err(match lookup_root(base, &path)? {
+                DirEntry::File(_) => ENOTDIR,
+                DirEntry::Directory(_) => EISDIR,
+            });
+        }
         unlink_root(base, &path)?;
     }
 
