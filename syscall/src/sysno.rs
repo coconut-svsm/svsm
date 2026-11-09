@@ -46,9 +46,13 @@ macro_rules! sys_numbers {
 sys_numbers! {
     Read = 0,
     Write = 1,
+    Open = 2,
     Close = 3,
     Lseek = 8,
     Ftruncate = 77,
+    Mkdir = 83,
+    Rmdir = 84,
+    Unlink = 87,
     Getdents64 = 217,
     ExitGroup = 231,
     Openat = 257,

@@ -487,6 +487,16 @@ fn handle_system_call(ctxt: &mut X86ExceptionContext) {
         SysNo::Ftruncate => sys_truncate(ctxt.regs.rdi as u32, ctxt.regs.rsi as i64),
         SysNo::Getdents64 => sys_readdir(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx as u32),
         SysNo::Mkdirat => sys_mkdir(ctxt.regs.rdi as i32, ctxt.regs.rsi, ctxt.regs.rdx as u32),
+        // The legacy path calls are their `*at()` call with AT_FDCWD.
+        SysNo::Open => sys_open(
+            AT_FDCWD,
+            ctxt.regs.rdi,
+            ctxt.regs.rsi as u32,
+            ctxt.regs.rdx as u32,
+        ),
+        SysNo::Mkdir => sys_mkdir(AT_FDCWD, ctxt.regs.rdi, ctxt.regs.rsi as u32),
+        SysNo::Rmdir => sys_unlink(AT_FDCWD, ctxt.regs.rdi, AT_REMOVEDIR),
+        SysNo::Unlink => sys_unlink(AT_FDCWD, ctxt.regs.rdi, 0),
         SysNo::SvsmCapabilities => sys_capabilities(ctxt.regs.rdi as u32),
     }
     .map_or_else(|e| e as usize, |v| v as usize);
