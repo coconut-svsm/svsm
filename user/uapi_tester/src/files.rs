@@ -669,3 +669,36 @@ fn test_getdents_records() {
     rmdir(c"/test_getdents_records/d").unwrap();
     rmdir(dir).unwrap();
 }
+
+/// Checks the legacy path calls that C libraries like musl use on x86-64:
+/// open(), mkdir(), rmdir() and unlink() work like their `*at()` call with
+/// AT_FDCWD, so relative paths are resolved from the root directory.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_legacy_path_calls() {
+    let dir = c"test_legacy_path_calls";
+    let file = c"test_legacy_path_calls/file";
+
+    assert_eq!(sys3(SysNo::Mkdir, dir.as_ptr() as u64, 0, 0), Ok(0));
+    let flags = u64::from(O_RDWR | O_CREAT | O_EXCL);
+    let fd = sys3(SysNo::Open, file.as_ptr() as u64, flags, 0).unwrap();
+    assert_eq!(raw_write(fd as i64, b"abc"), 3);
+    raw_close(fd as i64);
+
+    // The file is where openat() finds it with an absolute path.
+    let fd = raw_open(AT_FDCWD, c"/test_legacy_path_calls/file", O_RDONLY);
+    let mut buf = [0u8; 4];
+    assert_eq!(raw_read(fd, &mut buf), 3);
+    raw_close(fd);
+
+    assert_eq!(
+        sys1(SysNo::Rmdir, dir.as_ptr() as u64),
+        Err(SysCallError::ENOTEMPTY)
+    );
+    assert_eq!(
+        sys1(SysNo::Unlink, dir.as_ptr() as u64),
+        Err(SysCallError::EISDIR)
+    );
+    assert_eq!(sys1(SysNo::Unlink, file.as_ptr() as u64), Ok(0));
+    assert_eq!(sys1(SysNo::Rmdir, dir.as_ptr() as u64), Ok(0));
+}
