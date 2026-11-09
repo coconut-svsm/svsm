@@ -56,7 +56,6 @@ sys_numbers! {
     /// TODO: Migrate these syscalls to Linux counterparts.
     SvsmExec = NR_SVSM_BASE + 1,
     SvsmUnlink = NR_SVSM_BASE + 5,
-    SvsmOpendir = NR_SVSM_BASE + 6,
     SvsmReaddir = NR_SVSM_BASE + 7,
     SvsmMkdir = NR_SVSM_BASE + 8,
     SvsmRmdir = NR_SVSM_BASE + 9,
