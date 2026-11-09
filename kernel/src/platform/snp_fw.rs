@@ -125,8 +125,14 @@ pub fn validate_fw_memory(
     kernel_region: &MemoryRegion<PhysAddr>,
 ) -> Result<(), SvsmError> {
     let regions = svsm_validated_fw_regions(boot_params, fw_meta);
-    if regions.iter().any(|region| region.overlap(kernel_region)) {
-        log::error!("FwMeta region ovelaps with kernel");
+
+    let fw_regions = boot_params.get_fw_regions();
+    if regions
+        .iter()
+        .chain(&fw_regions)
+        .any(|region| region.overlap(kernel_region))
+    {
+        log::error!("Firmware memory overlaps with the kernel");
         return Err(SvsmError::Firmware);
     }
 
