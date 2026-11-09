@@ -238,12 +238,3 @@ pub fn sys_mkdir(dirfd: i32, path: usize, _mode: u32) -> Result<u64, SysCallErro
 
     Ok(0)
 }
-
-pub fn sys_rmdir(path: usize) -> Result<u64, SysCallError> {
-    let user_path_ptr = UserPtr::<c_char>::new(VirtAddr::from(path))?;
-    let user_path = user_path_ptr.read_c_string()?;
-
-    rmdir_root(current_task().rootdir(), &user_path).map_err(SysCallError::from)?;
-
-    Ok(0)
-}

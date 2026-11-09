@@ -58,7 +58,6 @@ sys_numbers! {
     /// TODO: Migrate these syscalls to Linux counterparts.
     SvsmExec = NR_SVSM_BASE + 1,
     SvsmReaddir = NR_SVSM_BASE + 7,
-    SvsmRmdir = NR_SVSM_BASE + 9,
 }
 
 #[cfg(test)]
