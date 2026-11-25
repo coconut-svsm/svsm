@@ -19,15 +19,17 @@ use crate::{
 #[cfg(feature = "attest-serial")]
 use crate::{io::DEFAULT_IO_DRIVER, serial::SerialPort};
 use crate::{vsock::VMADDR_CID_HOST, vsock::VMADDR_PORT_ANY, vsock::stream::VsockStream};
-use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit, Nonce, aead::generic_array::GenericArray};
-use aes_kw::{KeyInit as _, KwAes256};
 use alloc::{string::ToString, vec::Vec};
 use cocoon_tpm_crypto::{
     CryptoError,
+    aead::{AeadAlg, AeadInstance},
     ecc::{EccKey, curve::Curve, ecdh::ecdh_c_1_1_cdh_compute_z},
+    keywrap,
 };
 use cocoon_tpm_tpm2_interface::{TpmEccCurve, TpmsEccPoint};
-use cocoon_tpm_utils_common::io_slices::{BuffersSliceIoSlicesIter, IoSlicesIterCommon as _};
+use cocoon_tpm_utils_common::io_slices::{
+    BuffersSliceIoSlicesIter, IoSlicesIterCommon as _, SingletonIoSlice, SingletonIoSliceMut,
+};
 use kbs_types::Tee;
 use libaproxy::*;
 use serde::Serialize;
@@ -216,32 +218,37 @@ impl AttestationDriver {
         kdm.extend_from_slice(&(0_u32).to_be_bytes());
         kdm.extend_from_slice(&(256_u32).to_be_bytes());
 
-        let wrapping_key: KwAes256 = {
-            let mut buf = SecretSlice::new_sized(32).or(Err(AttestationError::VecAlloc))?;
+        let mut wrapping_key = SecretSlice::new_sized(32).or(Err(AttestationError::VecAlloc))?;
 
-            concat_kdf::concat_kdf_sha256(&z, &kdm, &mut buf)
-                .map_err(AttestationError::KeyDerivation)?;
+        concat_kdf::concat_kdf_sha256(&z, &kdm, &mut wrapping_key)
+            .map_err(AttestationError::KeyDerivation)?;
 
-            KwAes256::new_from_slice(&buf).or(Err(AttestationError::WrapKeyArrayConvert))
-        }?;
+        // A256KW is the unpadded AES key wrap of RFC 7518, section 4.4
+        // (RFC 3394): the unwrapped CEK is 8 bytes shorter than the wrapped
+        // CEK. All response data is untrusted, so reject malformed lengths
+        // instead of relying on the subtraction to not underflow.
+        let cek_len = decryption
+            .wrapped_cek
+            .len()
+            .checked_sub(8)
+            .ok_or(AttestationError::CekUnwrap)?;
+        let mut cek = SecretSlice::new_sized(cek_len).or(Err(AttestationError::VecAlloc))?;
 
-        let mut cek = SecretSlice::new_sized(&decryption.wrapped_cek.len() - 8)
-            .or(Err(AttestationError::VecAlloc))?;
+        keywrap::aes_kw_unwrap(&wrapping_key, &decryption.wrapped_cek, &mut cek)
+            .map_err(|_| AttestationError::CekUnwrap)?;
 
-        wrapping_key
-            .unwrap_key(&decryption.wrapped_cek, &mut cek)
-            .or(Err(AttestationError::CekUnwrap))?;
+        // Decrypt the secret in place, with the IV, AAD and detached
+        // authentication tag taken from the response.
+        let mut aead =
+            AeadInstance::new(AeadAlg::Aes256Gcm, &cek).map_err(AttestationError::Crypto)?;
 
-        let cipher = Aes256Gcm::new(GenericArray::from_slice(&cek));
-
-        cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&decryption.iv),
-                &decryption.aad,
-                secret,
-                GenericArray::from_slice(&decryption.tag),
-            )
-            .map_err(AttestationError::SecretDecrypt)?;
+        aead.decrypt_in_place(
+            &decryption.iv,
+            SingletonIoSlice::new(&decryption.aad).map_infallible_err(),
+            SingletonIoSliceMut::new(secret).map_infallible_err(),
+            &decryption.tag,
+        )
+        .map_err(AttestationError::SecretDecrypt)?;
 
         Ok(())
     }
@@ -309,7 +316,7 @@ pub enum AttestationError {
     /// Attestation successful, but no public key found.
     PublicKeyMissing,
     /// Attestation successful, but unable to decrypt secret.
-    SecretDecrypt(aes_gcm::Error),
+    SecretDecrypt(CryptoError),
     /// Attestation successful, but no secret found.
     SecretMissing,
     /// Unable to fetch SEV-SNP attestation report.
@@ -318,8 +325,6 @@ pub enum AttestationError {
     UnsupportedTee,
     /// Unable to allocate memory for Vec.
     VecAlloc,
-    // Unable to convert wrap key to 32 byte array.
-    WrapKeyArrayConvert,
 }
 
 impl From<AttestationError> for SvsmError {
