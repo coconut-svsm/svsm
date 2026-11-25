@@ -475,10 +475,12 @@ dependencies = [
 [[package]]
 name = "cocoon-tpm-crypto"
 version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a65c8f2d0eb99ce3c53a9ad906e707a3e61a26569f8035ee07772e83d4ab4009"
+source = "git+https://github.com/osteffenrh/cocoon-tpm.git?rev=96eb5207bae140e72b87e930df1dd614fa9822b7#96eb5207bae140e72b87e930df1dd614fa9822b7"
 dependencies = [
  "aes 0.8.4",
+ "aes 0.9.1",
+ "aes-gcm",
+ "aes-kw",
  "camellia",
  "cbc",
  "cfb-mode",

@@ -178,3 +178,8 @@ vfmt = "verusfmt `find ./ -name *.verus.rs`"
 [patch.crates-io]
 # cocoon-tpm OpenSSL backend integration lib for SVSM
 cocoon-tpm-ossl-bare-sys-target-integration = { path = "./cocoon-tpm-ossl-bare-sys-target-integration/" }
+# TEMPORARY: use the cocoon-tpm PR branch (coconut-svsm/cocoon-tpm#38)
+# carrying the AEAD and keywrap modules until they are released
+# (expected in cocoon-tpm-crypto 0.1.6). Remove when the release is out
+# and the workspace version is bumped.
+cocoon-tpm-crypto = { git = "https://github.com/osteffenrh/cocoon-tpm.git", rev = "96eb5207bae140e72b87e930df1dd614fa9822b7" }
