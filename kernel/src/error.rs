@@ -96,6 +96,8 @@ pub enum SvsmError {
     InvalidBytes,
     /// Error reported when converting to UTF-8
     InvalidUtf8,
+    /// A path passed by user mode is longer than `PATH_MAX`
+    PathTooLong,
     /// A fault occurred
     Fault,
     /// Errors related to firmware parsing
@@ -220,6 +222,8 @@ impl From<SvsmError> for SysCallError {
             SvsmError::NotSupported => SysCallError::EOPNOTSUPP,
 
             SvsmError::InvalidAddress | SvsmError::Fault => SysCallError::EFAULT,
+
+            SvsmError::PathTooLong => SysCallError::ENAMETOOLONG,
 
             SvsmError::InvalidBytes | SvsmError::InvalidUtf8 | SvsmError::InvalidParameter => {
                 SysCallError::EINVAL

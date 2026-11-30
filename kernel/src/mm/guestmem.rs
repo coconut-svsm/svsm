@@ -881,7 +881,8 @@ impl<T> UserPtr<T> {
 
 impl UserPtr<c_char> {
     /// Reads a null-terminated C string from the user space.
-    /// Allocates memory for the string and returns a `String`.
+    /// Allocates memory for the string and returns a `String`. A string that
+    /// is longer than `PATH_MAX` fails with [`SvsmError::PathTooLong`].
     pub fn read_c_string(&self) -> Result<String, SvsmError> {
         let mut buffer = Vec::new();
 
@@ -893,7 +894,7 @@ impl UserPtr<c_char> {
                 c => buffer.push(c as u8),
             }
         }
-        Err(SvsmError::InvalidBytes)
+        Err(SvsmError::PathTooLong)
     }
 }
 
