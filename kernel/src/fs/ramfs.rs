@@ -230,7 +230,8 @@ impl RawRamFile {
         Ok(buffer_offset)
     }
 
-    /// Used to truncate the file to a given size.
+    /// Used to truncate the file to a given size. Like on Linux, a larger
+    /// size extends the file with zeros, up to [`MAX_FILE_SIZE`].
     ///
     /// # Argument
     ///
@@ -242,8 +243,15 @@ impl RawRamFile {
     /// number of bytes file truncated to if successful, SvsmError
     /// otherwise.
     fn truncate(&mut self, size: usize) -> Result<usize, SvsmError> {
+        if size > MAX_FILE_SIZE {
+            return Err(SvsmError::FileSystem(FsError::file_too_big()));
+        }
         if size > self.size {
-            return Err(SvsmError::FileSystem(FsError::inval()));
+            // The bytes after the end of the file are zero, as pages are
+            // zeroed when they are allocated and when the file shrinks.
+            self.set_capacity(size)?;
+            self.size = size;
+            return Ok(size);
         }
 
         let offset = page_offset(size);
@@ -576,6 +584,35 @@ mod tests {
         assert_eq!(file.size(), 0);
     }
 
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_ramfs_file_truncate_extend() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+
+        let file = RamFile::new();
+        file.write(b"ab", 0).unwrap();
+
+        // A larger size extends the file with zeros, also on new pages.
+        assert_eq!(file.truncate(PAGE_SIZE + 2).unwrap(), PAGE_SIZE + 2);
+        assert_eq!(file.size(), PAGE_SIZE + 2);
+        let mut buf = [0xffu8; 4];
+        assert_eq!(file.read(&mut buf, 0).unwrap(), 4);
+        assert_eq!(&buf, b"ab\0\0");
+        assert_eq!(file.read(&mut buf, PAGE_SIZE).unwrap(), 2);
+        assert_eq!(&buf[..2], b"\0\0");
+
+        // Bytes cut off by shrinking are zeros when the file grows again.
+        file.truncate(1).unwrap();
+        file.truncate(2).unwrap();
+        assert_eq!(file.read(&mut buf, 0).unwrap(), 2);
+        assert_eq!(&buf[..2], b"a\0");
+
+        // The size is limited, and a failure leaves the file as it was.
+        let err = file.truncate(MAX_FILE_SIZE + 1).unwrap_err();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::FileTooBig)));
+        assert_eq!(file.size(), 2);
+    }
+
     // Inside the SVSM the test uses the SVSM heap, which can be large enough
     // for the allocations that are expected to fail.
     #[test]
@@ -586,9 +623,11 @@ mod tests {
 
         let file = RamFile::new();
 
-        // A write that needs more memory than there is fails and leaves the
-        // file as it was.
+        // A write or a truncate that needs more memory than there is fails
+        // and leaves the file as it was.
         file.write(b"a", 2 * DEFAULT_TEST_MEMORY_SIZE).unwrap_err();
+        assert_eq!(file.size(), 0);
+        file.truncate(2 * DEFAULT_TEST_MEMORY_SIZE).unwrap_err();
         assert_eq!(file.size(), 0);
 
         // The pages the failed write allocated were freed: a write that needs
