@@ -692,10 +692,14 @@ pub fn create_all(path: &str) -> Result<FileHandle, SvsmError> {
 /// # Returns
 ///
 /// [`Result<(), SvsmError>`]: [`Result`] containing the unit
-/// value if successful,  [`SvsmError`] otherwise.
+/// value if successful,  [`SvsmError`] otherwise. A path without any name,
+/// like `/`, refers to `root_dir` itself, which cannot be created.
 pub fn mkdir_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<(), SvsmError> {
-    let mut path_items = split_path(path)?;
-    let dir_name = FileName::from(path_items.next_back().unwrap());
+    let mut path_items = split_path_allow_empty(path);
+    let Some(dir_name) = path_items.next_back() else {
+        return Err(SvsmError::FileSystem(FsError::file_exists()));
+    };
+    let dir_name = FileName::from(dir_name);
     let current_dir = walk_path(root_dir, path_items)?;
 
     current_dir.create_directory(dir_name)?;

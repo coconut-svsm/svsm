@@ -151,10 +151,19 @@ pub fn unlink(path: &CStr) -> Result<(), SysCallError> {
     unsafe { syscall1(SysNo::SvsmUnlink as u64, path.as_ptr() as u64).map(|_| ()) }
 }
 
+/// Creates a directory with the Linux `mkdirat()` system call.
 pub fn mkdir(path: &CStr) -> Result<(), SysCallError> {
     // SAFETY: Invokes a system call and does not directly change any memory of
     // the process.
-    unsafe { syscall1(SysNo::SvsmMkdir as u64, path.as_ptr() as u64).map(|_| ()) }
+    unsafe {
+        syscall3(
+            SysNo::Mkdirat as u64,
+            AT_FDCWD as u64,
+            path.as_ptr() as u64,
+            0,
+        )
+        .map(|_| ())
+    }
 }
 
 pub fn rmdir(path: &CStr) -> Result<(), SysCallError> {

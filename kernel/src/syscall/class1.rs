@@ -216,11 +216,11 @@ pub fn sys_readdir(obj_id: u32, dirents: usize, size: usize) -> Result<u64, SysC
     Ok(size as u64)
 }
 
-pub fn sys_mkdir(path: usize) -> Result<u64, SysCallError> {
-    let user_path_ptr = UserPtr::<c_char>::new(VirtAddr::from(path))?;
-    let user_path = user_path_ptr.read_c_string()?;
+pub fn sys_mkdir(dirfd: i32, path: usize, _mode: u32) -> Result<u64, SysCallError> {
+    let path = user_path(path)?;
+    let base = base_dir(dirfd, &path)?;
 
-    mkdir_root(current_task().rootdir(), &user_path).map_err(SysCallError::from)?;
+    mkdir_root(base, &path)?;
 
     Ok(0)
 }
