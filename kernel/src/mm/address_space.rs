@@ -181,6 +181,11 @@ pub const SVSM_GLOBAL_MAPPING_BASE: VirtAddr = SVSM_GLOBAL_BASE.const_add(256 * 
 /// Shared mappings region end
 pub const SVSM_GLOBAL_MAPPING_END: VirtAddr = SVSM_GLOBAL_MAPPING_BASE.const_add(SIZE_1G);
 
+/// Top-level index of the shared kernel VMR.
+pub const PGTABLE_LVL3_IDX_GLOBAL_VMR: usize = 509;
+pub const SVSM_GLOBAL_VMR_BASE: VirtAddr = virt_from_idx(PGTABLE_LVL3_IDX_GLOBAL_VMR);
+pub const SVSM_GLOBAL_VMR_END: VirtAddr = SVSM_GLOBAL_VMR_BASE.const_add(SIZE_LEVEL3);
+
 /// PerCPU mappings level 3 index
 pub const PGTABLE_LVL3_IDX_PERCPU: usize = 510;
 
