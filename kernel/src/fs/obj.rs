@@ -125,3 +125,61 @@ impl Obj for FsObj {
         Some(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::{
+        SliceMutRefBuffer, SliceRefBuffer, TestFileSystemGuard, create, open_rw, unlink,
+    };
+    use crate::mm::alloc::{DEFAULT_TEST_MEMORY_SIZE, TestRootMem};
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_fsobj_append() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+        let _test_fs = TestFileSystemGuard::setup();
+
+        create("fsobj_append").unwrap();
+        let obj = FsObj::new_file(open_rw("fsobj_append").unwrap().with_append());
+        obj.write_buffer(&SliceRefBuffer::new(b"ab")).unwrap();
+
+        // A write after seeking back still appends.
+        obj.seek(SeekMode::Absolute, 0).unwrap();
+        obj.write_buffer(&SliceRefBuffer::new(b"cd")).unwrap();
+        assert_eq!(obj.file_size().unwrap(), 4);
+
+        let mut buf = [0u8; 4];
+        obj.seek(SeekMode::Absolute, 0).unwrap();
+        obj.read_buffer(&mut SliceMutRefBuffer::new(&mut buf))
+            .unwrap();
+        assert_eq!(&buf, b"abcd");
+
+        // Appends through other handles do not overwrite each other, even if
+        // the offset of the handle is somewhere else.
+        let other = open_rw("fsobj_append").unwrap().with_append();
+        assert_eq!(other.write(b"ef").unwrap(), 2);
+        obj.write_buffer(&SliceRefBuffer::new(b"gh")).unwrap();
+        assert_eq!(other.write(b"ij").unwrap(), 2);
+        assert_eq!(obj.file_size().unwrap(), 10);
+
+        let mut buf = [0u8; 10];
+        obj.seek(SeekMode::Absolute, 0).unwrap();
+        obj.read_buffer(&mut SliceMutRefBuffer::new(&mut buf))
+            .unwrap();
+        assert_eq!(&buf, b"abcdefghij");
+
+        // An empty write does not move the offset to the end.
+        obj.seek(SeekMode::Absolute, 0).unwrap();
+        assert_eq!(obj.write_buffer(&SliceRefBuffer::new(b"")).unwrap(), 0);
+        assert_eq!(obj.seek(SeekMode::Relative, 0).unwrap(), 0);
+        assert_eq!(other.write(b"").unwrap(), 0);
+        assert_eq!(other.position(), 10);
+        other.seek(SeekMode::Absolute, 0).unwrap();
+        assert_eq!(other.write(b"").unwrap(), 0);
+        assert_eq!(other.position(), 0);
+
+        // Cleanup
+        unlink("fsobj_append").unwrap();
+    }
+}

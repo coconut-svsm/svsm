@@ -143,6 +143,41 @@ pub trait File: Debug + Send + Sync {
         Err(SvsmError::FileSystem(FsError::not_supported()))
     }
 
+    /// Used to append the contents of a slice to the end of the file, like
+    /// [`File::append_buffer()`].
+    ///
+    /// # Arguments
+    ///
+    /// - `buf`: buffer which holds the contents to be written.
+    ///
+    /// # Returns
+    ///
+    /// [`Result<(usize, usize), SvsmError>`]: A [`Result`] containing the
+    /// offset the data was written at and the number of bytes written if
+    /// successful, or an [`SvsmError`] if the write failed.
+    fn append(&self, _buf: &[u8]) -> Result<(usize, usize), SvsmError> {
+        Err(SvsmError::FileSystem(FsError::not_supported()))
+    }
+
+    /// Used to append the contents of a buffer to the end of the file.
+    ///
+    /// Finding the end and writing must be one step, so that appends from
+    /// several handles do not overwrite each other. A file system that cannot
+    /// do that keeps this default, which does not support appending.
+    ///
+    /// # Arguments
+    ///
+    /// - `buffer`: buffer which holds the contents to be written.
+    ///
+    /// # Returns
+    ///
+    /// [`Result<(usize, usize), SvsmError>`]: A [`Result`] containing the
+    /// offset the data was written at and the number of bytes written if
+    /// successful, or an [`SvsmError`] if the write failed.
+    fn append_buffer(&self, _buffer: &dyn Buffer) -> Result<(usize, usize), SvsmError> {
+        Err(SvsmError::FileSystem(FsError::not_supported()))
+    }
+
     /// Used to truncate the file to the specified size.
     ///
     ///  # Arguments
