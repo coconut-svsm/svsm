@@ -53,7 +53,8 @@ impl RawRamFile {
         Ok(())
     }
 
-    /// Used to set the capacity of the file.
+    /// Used to set the capacity of the file. If a page cannot be allocated,
+    /// the pages allocated before are freed and the capacity does not change.
     ///
     /// # Argument
     ///
@@ -65,9 +66,13 @@ impl RawRamFile {
     /// value if successful, SvsmError otherwise.
     fn set_capacity(&mut self, capacity: usize) -> Result<(), SvsmError> {
         let cap = page_align_up(capacity);
+        let pages = self.pages.len();
 
         while cap > self.capacity {
-            self.increase_capacity()?;
+            self.increase_capacity().inspect_err(|_| {
+                self.pages.truncate(pages);
+                self.capacity = pages * PAGE_SIZE;
+            })?;
         }
 
         Ok(())
@@ -541,6 +546,34 @@ mod tests {
             let expected: u8 = if i < 512 { 0xff } else { 0 };
             assert!(*elem == expected);
         }
+    }
+
+    // Inside the SVSM the test uses the SVSM heap, which can be large enough
+    // for the allocations that are expected to fail.
+    #[test]
+    #[cfg_attr(test_in_svsm, ignore = "Offline testing")]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_ramfs_file_out_of_memory() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+
+        let file = RamFile::new();
+
+        // A write that needs more memory than there is fails and leaves the
+        // file as it was.
+        file.write(b"a", 2 * DEFAULT_TEST_MEMORY_SIZE).unwrap_err();
+        assert_eq!(file.size(), 0);
+
+        // The pages the failed write allocated were freed: a write that needs
+        // the first pages again works, and reads back.
+        file.write(b"b", 3 * PAGE_SIZE).unwrap();
+        assert_eq!(file.size(), 3 * PAGE_SIZE + 1);
+        let mut buf = [0xffu8; 1];
+        assert_eq!(file.read(&mut buf, 3 * PAGE_SIZE).unwrap(), 1);
+        assert_eq!(&buf, b"b");
+
+        // Another file can use the memory the failed write allocated.
+        let other = RamFile::new();
+        other.write(b"c", DEFAULT_TEST_MEMORY_SIZE / 4).unwrap();
     }
 
     #[test]
