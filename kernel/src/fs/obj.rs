@@ -129,6 +129,53 @@ impl FsObj {
             FsObjEntry::File(_) => None,
         }
     }
+
+    /// Runs `f` with the position of the directory entry that is listed
+    /// next. The position is locked while `f` runs, so that listings and
+    /// seeks through the same object from several threads do not interleave.
+    ///
+    /// # Arguments
+    ///
+    /// * `f` - The function that reads and updates the position.
+    ///
+    /// # Returns
+    ///
+    /// The result of `f` on success, `Err(SvsmError::NotSupported)` if this
+    /// object refers to a file.
+    pub fn with_dir_position<R>(&self, f: impl FnOnce(&mut usize) -> R) -> Result<R, SvsmError> {
+        let FsObjEntry::Directory(dh) = &self.entry else {
+            return Err(SvsmError::NotSupported);
+        };
+
+        let mut next = dh.next.lock();
+        Ok(f(&mut next))
+    }
+
+    /// Returns the directory entry at a given position without changing the
+    /// position of the object.
+    ///
+    /// The entries are listed when the object is created. An entry that was
+    /// removed from the directory since then is reported as not found.
+    ///
+    /// # Arguments
+    ///
+    /// * `pos` - The position of the entry.
+    ///
+    /// # Returns
+    ///
+    /// The name and entry at `pos`, `Ok(None)` if `pos` is after the last
+    /// entry, or an [`SvsmError`] on failure.
+    pub fn dir_entry_at(&self, pos: usize) -> Result<Option<(FileName, DirEntry)>, SvsmError> {
+        let FsObjEntry::Directory(dh) = &self.entry else {
+            return Err(SvsmError::NotSupported);
+        };
+
+        let Some(name) = dh.list.get(pos) else {
+            return Ok(None);
+        };
+        let dirent = dh.dir.lookup_entry(name)?;
+        Ok(Some((name.clone(), dirent)))
+    }
 }
 
 impl Obj for FsObj {
@@ -204,5 +251,46 @@ mod tests {
         // Cleanup
         unlink("fsobj_directory/file").unwrap();
         rmdir("fsobj_directory").unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_fsobj_dir_position() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+        let _test_fs = TestFileSystemGuard::setup();
+
+        mkdir("fsobj_dir").unwrap();
+        create("fsobj_dir/file1").unwrap();
+        create("fsobj_dir/file2").unwrap();
+        let obj = FsObj::new_dir(&opendir("fsobj_dir").unwrap());
+
+        // Reading an entry at a position does not move the position.
+        let (name, _) = obj.dir_entry_at(1).unwrap().unwrap();
+        assert_eq!(name, "file2");
+        assert!(obj.dir_entry_at(2).unwrap().is_none());
+        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 0);
+
+        // readdir() continues at a position set before.
+        obj.with_dir_position(|pos| *pos = 1).unwrap();
+        let (name, _) = obj.readdir().unwrap().unwrap();
+        assert_eq!(name, "file2");
+        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 2);
+
+        // Like on Linux, a position after the last entry is kept.
+        obj.with_dir_position(|pos| *pos = 10).unwrap();
+        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 10);
+        assert!(obj.dir_entry_at(10).unwrap().is_none());
+
+        // Entries removed after the listing are not found.
+        unlink("fsobj_dir/file1").unwrap();
+        obj.dir_entry_at(0).unwrap_err();
+
+        // Files have no position.
+        let file = FsObj::new_file(open_rw("fsobj_dir/file2").unwrap());
+        file.with_dir_position(|_| ()).unwrap_err();
+
+        // Cleanup
+        unlink("fsobj_dir/file2").unwrap();
+        rmdir("fsobj_dir").unwrap();
     }
 }
