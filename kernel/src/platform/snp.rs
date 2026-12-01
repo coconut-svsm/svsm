@@ -78,7 +78,7 @@ unsafe fn pvalidate_page_range(
     // so the loop is structured to anticipate that possibility.
     for (paddr, size) in range.iter_pages_largest() {
         let len = usize::from(size);
-        let mapping = PerCPUPageMappingGuard::create(paddr, paddr + len, 0)?;
+        let mapping = PerCPUPageMappingGuard::create(paddr, size)?;
         // SAFETY: The mapping correctly represents the physical address range
         // and therefore is safe with respect to other memory operations.
         unsafe {
