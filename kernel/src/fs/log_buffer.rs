@@ -12,6 +12,7 @@ use crate::fs::*;
 use crate::locking::SpinLock;
 use crate::syscall::Obj;
 use alloc::sync::Arc;
+use syscall::SeekMode;
 
 pub fn initialize_log_buffer() -> Result<usize, SvsmError> {
     mkdir("Log").map_err(|_| SvsmError::LogError)?;
@@ -21,7 +22,9 @@ pub fn initialize_log_buffer() -> Result<usize, SvsmError> {
 
 pub fn log_write(buf: &[u8]) -> Result<usize, SvsmError> {
     let handle = open_write("Log/logfile").map_err(|_| SvsmError::LogError)?;
-    handle.seek_end(0);
+    handle
+        .seek(SeekMode::End, 0)
+        .map_err(|_| SvsmError::LogError)?;
     handle.write(buf).map_err(|_| SvsmError::LogError)
 }
 
