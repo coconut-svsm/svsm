@@ -82,7 +82,7 @@ unsafe fn validate_fw_mem_region(
 
     for (paddr, size) in region.iter_pages_largest() {
         let len = usize::from(size);
-        let guard = PerCPUPageMappingGuard::create(paddr, paddr + len, 0)?;
+        let guard = PerCPUPageMappingGuard::create(paddr, size)?;
         let vaddr = guard.virt_addr();
 
         // SAFETY: the virtual address mapping is known to point to the guest
