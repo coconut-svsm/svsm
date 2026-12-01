@@ -10,9 +10,10 @@ use crate::acpi::tables::{ACPICPUInfo, ACPITable, load_acpi_cpu_info};
 use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::error::SvsmError;
 use crate::mm::alloc::free_multiple_pages;
-use crate::mm::{PAGE_SIZE, PerCPUPageMappingGuard, TryPtr};
+use crate::mm::global_memory::map_global_phys;
+use crate::mm::{PAGE_SIZE, TryPtr};
 use crate::platform::{PageStateChangeOp, PageValidateOp, SVSM_PLATFORM, SevFWMetaData};
-use crate::utils::{MemoryRegion, page_align_up, round_to_pages};
+use crate::utils::{MemoryRegion, round_to_pages};
 use alloc::vec::Vec;
 use bootdefs::boot_params::BootParamBlock;
 use bootdefs::boot_params::IgvmParamPage;
@@ -220,14 +221,16 @@ impl BootParams<'_> {
         // Map the guest memory map area into the address space.
         let mem_map_gpa = PhysAddr::from(fw_info.memory_map_address as u64);
         // Guest memory map might not be page-aligned or page-sized.
-        let mem_map_region =
-            MemoryRegion::new(mem_map_gpa.page_align(), page_align_up(mem_map_size));
+        let mem_map_end = mem_map_gpa
+            .checked_add(mem_map_size)
+            .and_then(|end| end.checked_page_align_up())
+            .ok_or(SvsmError::InvalidAddress)?;
+        let mem_map_region = MemoryRegion::from_addresses(mem_map_gpa.page_align(), mem_map_end);
         log::info!(
             "Filling guest IGVM memory map at {mem_map_gpa:#018x} size {mem_map_size:#018x}"
         );
 
-        let mem_map_mapping =
-            PerCPUPageMappingGuard::create(mem_map_region.start(), mem_map_region.end(), 0)?;
+        let mem_map_mapping = map_global_phys(mem_map_region, true)?;
         let mem_map_va = mem_map_mapping.virt_addr();
 
         if self.boot_param_block.firmware.memory_map_prevalidated == 0 {
@@ -239,12 +242,11 @@ impl BootParams<'_> {
                 SVSM_PLATFORM.page_state_change(mem_map_region, PageStateChangeOp::Private)?;
             }
 
-            let mem_map_va_region = MemoryRegion::new(mem_map_va, mem_map_region.len());
-            // SAFETY: the virtual address region was created above to map the
-            // specified physical address range and is therefore safe.
+            // SAFETY: The firmware parameters identify the guest memory-map area.
+            // The pages are assigned to the guest and have not been validated.
             unsafe {
                 SVSM_PLATFORM
-                    .validate_virtual_page_range(mem_map_va_region, PageValidateOp::Validate)?;
+                    .validate_physical_page_range(mem_map_region, PageValidateOp::Validate)?;
             }
         }
 
