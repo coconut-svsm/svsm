@@ -8,17 +8,17 @@ extern crate alloc;
 
 use super::{Buffer, DirEntry, Directory, FileHandle, FileName, FsError};
 use crate::error::SvsmError;
+use crate::locking::SpinLock;
 use crate::syscall::Obj;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
 use syscall::SeekMode;
 
 #[derive(Debug)]
 struct DirectoryHandle {
     dir: Arc<dyn Directory>,
     list: Vec<FileName>,
-    next: AtomicUsize,
+    next: SpinLock<usize>,
 }
 
 impl DirectoryHandle {
@@ -26,7 +26,7 @@ impl DirectoryHandle {
         DirectoryHandle {
             dir: dir.clone(),
             list: dir.list(),
-            next: AtomicUsize::new(0),
+            next: SpinLock::new(0),
         }
     }
 }
@@ -109,14 +109,13 @@ impl FsObj {
             return Err(SvsmError::NotSupported);
         };
 
-        let next = dh.next.fetch_add(1, Ordering::Relaxed);
-        if let Some(name) = dh.list.get(next) {
-            let dirent = dh.dir.lookup_entry(name)?;
-            Ok(Some((name.clone(), dirent)))
-        } else {
-            dh.next.fetch_sub(1, Ordering::Relaxed);
-            Ok(None)
-        }
+        let mut next = dh.next.lock();
+        let Some(name) = dh.list.get(*next) else {
+            return Ok(None);
+        };
+        *next += 1;
+        let dirent = dh.dir.lookup_entry(name)?;
+        Ok(Some((name.clone(), dirent)))
     }
 
     /// Returns the directory this object refers to.
