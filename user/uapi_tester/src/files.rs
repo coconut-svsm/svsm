@@ -9,9 +9,9 @@
 use super::sys::{sys1, sys3, sys4};
 use core::ffi::CStr;
 use userlib::{
-    AT_FDCWD, FileFlags, FileModes, O_ACCMODE, O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY,
-    O_RDWR, O_TRUNC, O_WRONLY, PATH_MAX, SeekMode, SysCallError, SysNo, mkdir, open, opendir, read,
-    rmdir, seek, truncate, unlink, write,
+    AT_FDCWD, AT_REMOVEDIR, FileFlags, FileModes, O_ACCMODE, O_APPEND, O_CREAT, O_DIRECTORY,
+    O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, PATH_MAX, SeekMode, SysCallError, SysNo, mkdir,
+    open, opendir, read, rmdir, seek, truncate, unlink, write,
 };
 
 /// Returns the result of a system call as the value in rax: the return value,
@@ -468,5 +468,80 @@ fn test_mkdir_at() {
 
     raw_close(dirfd);
     rmdir(c"/test_mkdir_at/sub").unwrap();
+    rmdir(dir).unwrap();
+}
+
+/// Checks the errors of removing directories and files, which follow Linux:
+/// EISDIR, ENOTDIR, ENOTEMPTY, EBUSY and ENOENT.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_unlink_errors() {
+    let dir = c"/test_unlink_errors";
+    let file = c"/test_unlink_errors/file";
+
+    mkdir(dir).unwrap();
+    let fd = raw_open(AT_FDCWD, file, O_RDWR | O_CREAT);
+    assert!(fd >= 0);
+    raw_close(fd);
+
+    // A directory is removed with AT_REMOVEDIR, a file without it.
+    assert_eq!(unlink(dir), Err(SysCallError::EISDIR));
+    assert_eq!(unlink(c"/"), Err(SysCallError::EISDIR));
+    assert_eq!(rmdir(file), Err(SysCallError::ENOTDIR));
+    assert_eq!(rmdir(dir), Err(SysCallError::ENOTEMPTY));
+    // The root directory cannot be removed.
+    assert_eq!(rmdir(c"/"), Err(SysCallError::EBUSY));
+
+    unlink(file).unwrap();
+    assert_eq!(unlink(file), Err(SysCallError::ENOENT));
+    rmdir(dir).unwrap();
+    assert_eq!(rmdir(dir), Err(SysCallError::ENOENT));
+}
+
+/// Checks that unlinkat() resolves a relative path from the directory
+/// descriptor, and that it accepts only AT_REMOVEDIR.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_unlink_at() {
+    let dir = c"/test_unlink_at";
+    mkdir(dir).unwrap();
+    mkdir(c"/test_unlink_at/sub").unwrap();
+    let dirfd = raw_open(AT_FDCWD, dir, O_RDONLY | O_DIRECTORY);
+    assert!(dirfd >= 0);
+    let dirfd_arg = dirfd as u64;
+
+    // A file is removed from the directory the descriptor refers to.
+    let fd = raw_open(dirfd as i32, c"file", O_RDWR | O_CREAT);
+    assert!(fd >= 0);
+    raw_close(fd);
+    let ret = sys3(SysNo::Unlinkat, dirfd_arg, c"file".as_ptr() as u64, 0);
+    assert_eq!(ret, Ok(0));
+    let fd = raw_open(AT_FDCWD, c"/test_unlink_at/file", O_RDONLY);
+    assert_eq!(fd, err(SysCallError::ENOENT));
+
+    // Only AT_REMOVEDIR is a valid flag.
+    let ret = sys3(SysNo::Unlinkat, dirfd_arg, c"sub".as_ptr() as u64, 1);
+    assert_eq!(ret, Err(SysCallError::EINVAL));
+    let ret = sys3(SysNo::Unlinkat, dirfd_arg, c"sub".as_ptr() as u64, 0);
+    assert_eq!(ret, Err(SysCallError::EISDIR));
+    let subfd = raw_open(dirfd as i32, c"sub", O_RDONLY | O_DIRECTORY);
+    assert!(subfd >= 0);
+    let remove = u64::from(AT_REMOVEDIR);
+    let ret = sys3(SysNo::Unlinkat, dirfd_arg, c"sub".as_ptr() as u64, remove);
+    assert_eq!(ret, Ok(0));
+
+    // Nothing can be created in a removed directory, even through a
+    // descriptor that is still open.
+    let ret = sys3(SysNo::Mkdirat, subfd as u64, c"new".as_ptr() as u64, 0);
+    assert_eq!(ret, Err(SysCallError::ENOENT));
+    let fd = raw_open(subfd as i32, c"new", O_RDWR | O_CREAT);
+    assert_eq!(fd, err(SysCallError::ENOENT));
+    raw_close(subfd);
+
+    // A descriptor that is not open.
+    let ret = sys3(SysNo::Unlinkat, 1000, c"sub".as_ptr() as u64, 0);
+    assert_eq!(ret, Err(SysCallError::EBADF));
+
+    raw_close(dirfd);
     rmdir(dir).unwrap();
 }

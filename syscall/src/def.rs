@@ -32,6 +32,9 @@ pub const O_DIRECTORY: u32 = 0o200000;
 /// support
 pub const O_PATH: u32 = 0o10000000;
 
+/// Flag of the unlink system call to remove a directory
+pub const AT_REMOVEDIR: u32 = 0x200;
+
 /// Directory descriptor of the `*at()` system calls that stands for the
 /// working directory of the task, which is its root directory
 pub const AT_FDCWD: i32 = -100;
