@@ -8,12 +8,33 @@ use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::flush_tlb_global_sync_range;
 use crate::error::SvsmError;
 use crate::locking::SpinLock;
-use crate::mm::pagetable::PTEntryFlags;
 use crate::mm::pagetable::with_pgtable_mut;
+use crate::mm::pagetable::{PTEntryFlags, PageTable};
 use crate::mm::virtualrange::VirtualRange;
-use crate::mm::{SIZE_LEVEL1, SVSM_GLOBAL_MAPPING_BASE, SVSM_GLOBAL_MAPPING_END};
+use crate::mm::vm::VMR;
+use crate::mm::{
+    SIZE_LEVEL1, SVSM_GLOBAL_MAPPING_BASE, SVSM_GLOBAL_MAPPING_END, SVSM_GLOBAL_VMR_BASE,
+    SVSM_GLOBAL_VMR_END,
+};
 use crate::types::{PAGE_SHIFT, PAGE_SHIFT_2M, PAGE_SIZE, PAGE_SIZE_2M, PageSize};
+use crate::utils::immut_after_init::ImmutAfterInitCell;
 use crate::utils::{MemoryRegion, align_up};
+
+static GLOBAL_VMR: ImmutAfterInitCell<VMR> = ImmutAfterInitCell::uninit();
+
+/// Install the shared kernel VMR before cloning any other page-table roots.
+pub fn init_global_vmr(pgtable: &mut PageTable) -> Result<(), SvsmError> {
+    let vmr = VMR::new(
+        SVSM_GLOBAL_VMR_BASE,
+        SVSM_GLOBAL_VMR_END,
+        PTEntryFlags::GLOBAL,
+    )?;
+    // SAFETY: The range occupies a dedicated, top-level-aligned entry.
+    unsafe { vmr.initialize()? };
+    GLOBAL_VMR.init(vmr)?;
+    GLOBAL_VMR.populate(pgtable);
+    Ok(())
+}
 
 struct GlobalRanges {
     range_4k: VirtualRange,

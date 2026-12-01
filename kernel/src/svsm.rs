@@ -47,7 +47,7 @@ use svsm::log_buffer::{install_early_logger, switch_to_log_buffer};
 use svsm::mm::FixedAddressMappingRange;
 use svsm::mm::PageBox;
 use svsm::mm::alloc::{free_multiple_pages, memory_info, print_memory_info, root_mem_init};
-use svsm::mm::global_memory::init_global_ranges;
+use svsm::mm::global_memory::{init_global_ranges, init_global_vmr};
 use svsm::mm::init_kernel_mapping_info;
 use svsm::mm::memory::init_memory_map;
 use svsm::mm::pagetable::PageTable;
@@ -362,12 +362,13 @@ unsafe fn svsm_start(
 
     // SAFETY: the current page table was was placed into the kernel heap as
     // part of the boot image and therefore it can be built into a PageBox.
-    let init_pgtable: PageBox<PageTable> = unsafe {
+    let mut init_pgtable: PageBox<PageTable> = unsafe {
         let page_table_ptr = (launch_info.kernel_page_table_vaddr as usize) as *mut PageTable;
         PageBox::from_raw(NonNull::new(page_table_ptr).unwrap())
     };
 
     init_global_ranges();
+    init_global_vmr(&mut init_pgtable).expect("Failed to initialize the shared kernel VMR");
 
     // SAFETY: this is the first CPU, so there can be no other dependencies
     // on multi-threaded access to the per-cpu areas.
