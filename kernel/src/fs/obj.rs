@@ -118,6 +118,18 @@ impl FsObj {
             Ok(None)
         }
     }
+
+    /// Returns the directory this object refers to.
+    ///
+    /// # Returns
+    ///
+    /// The directory, or `None` if this object refers to a file.
+    pub fn directory(&self) -> Option<Arc<dyn Directory>> {
+        match &self.entry {
+            FsObjEntry::Directory(dh) => Some(dh.dir.clone()),
+            FsObjEntry::File(_) => None,
+        }
+    }
 }
 
 impl Obj for FsObj {
@@ -130,7 +142,8 @@ impl Obj for FsObj {
 mod tests {
     use super::*;
     use crate::fs::{
-        SliceMutRefBuffer, SliceRefBuffer, TestFileSystemGuard, create, open_rw, unlink,
+        SliceMutRefBuffer, SliceRefBuffer, TestFileSystemGuard, create, mkdir, open_rw, opendir,
+        rmdir, unlink,
     };
     use crate::mm::alloc::{DEFAULT_TEST_MEMORY_SIZE, TestRootMem};
 
@@ -181,5 +194,26 @@ mod tests {
 
         // Cleanup
         unlink("fsobj_append").unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_fsobj_directory() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+        let _test_fs = TestFileSystemGuard::setup();
+
+        mkdir("fsobj_directory").unwrap();
+        create("fsobj_directory/file").unwrap();
+
+        // A directory object refers to its directory, a file object to none.
+        let obj = FsObj::new_dir(&opendir("fsobj_directory").unwrap());
+        let dir = obj.directory().unwrap();
+        assert!(dir.lookup_entry("file").unwrap().is_file());
+        let file = FsObj::new_file(open_rw("fsobj_directory/file").unwrap());
+        assert!(file.directory().is_none());
+
+        // Cleanup
+        unlink("fsobj_directory/file").unwrap();
+        rmdir("fsobj_directory").unwrap();
     }
 }
