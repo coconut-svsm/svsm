@@ -169,11 +169,19 @@ pub fn sys_truncate(obj_id: u32, length: i64) -> Result<u64, SysCallError> {
     Ok(0)
 }
 
-pub fn sys_unlink(path: usize) -> Result<u64, SysCallError> {
-    let user_path_ptr = UserPtr::<c_char>::new(VirtAddr::from(path))?;
-    let user_path = user_path_ptr.read_c_string()?;
+pub fn sys_unlink(dirfd: i32, path: usize, flags: u32) -> Result<u64, SysCallError> {
+    // AT_REMOVEDIR is the only flag there is.
+    if flags & !AT_REMOVEDIR != 0 {
+        return Err(EINVAL);
+    }
+    let path = user_path(path)?;
+    let base = base_dir(dirfd, &path)?;
 
-    unlink_root(current_task().rootdir(), &user_path).map_err(SysCallError::from)?;
+    if flags & AT_REMOVEDIR != 0 {
+        rmdir_root(base, &path)?;
+    } else {
+        unlink_root(base, &path)?;
+    }
 
     Ok(0)
 }

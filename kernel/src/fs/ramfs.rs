@@ -384,8 +384,10 @@ impl RawRamDirectory {
     }
 
     fn check_remove(&self) -> Result<(), SvsmError> {
+        // A directory that is removed no longer exists, even while it
+        // is still open.
         if self.remove_in_progress {
-            Err(SvsmError::FileSystem(FsError::busy()))
+            Err(SvsmError::FileSystem(FsError::file_not_found()))
         } else {
             Ok(())
         }

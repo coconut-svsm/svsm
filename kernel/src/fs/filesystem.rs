@@ -779,10 +779,13 @@ pub fn unlink(path: &str) -> Result<(), SvsmError> {
 ///
 /// Returns `Ok(())` on success and an `SvsmError` value otherwise. Failure
 /// cases can be if the directory is not empty or there is a concurrent removal
-/// in progress.
+/// in progress. A path without any name, like `/`, refers to `root_dir`,
+/// which cannot be removed.
 pub fn rmdir_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<(), SvsmError> {
-    let mut path_items = split_path(path)?;
-    let entry_name = path_items.next_back().unwrap();
+    let mut path_items = split_path_allow_empty(path);
+    let Some(entry_name) = path_items.next_back() else {
+        return Err(SvsmError::FileSystem(FsError::busy()));
+    };
     let dir = walk_path(root_dir, path_items)?;
 
     match dir.lookup_entry(entry_name)? {

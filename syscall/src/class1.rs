@@ -4,10 +4,10 @@
 //
 // Author: Peter Fang <peter.fang@intel.com>
 
-use super::call::{SysCallError, syscall1, syscall2, syscall3, syscall4};
+use super::call::{SysCallError, syscall2, syscall3, syscall4};
 use super::def::{
-    AT_FDCWD, FileFlags, FileModes, O_APPEND, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_TRUNC,
-    O_WRONLY, SeekMode,
+    AT_FDCWD, AT_REMOVEDIR, FileFlags, FileModes, O_APPEND, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR,
+    O_TRUNC, O_WRONLY, SeekMode,
 };
 use super::{DirEnt, Obj, ObjHandle, SysNo};
 use core::ffi::CStr;
@@ -145,10 +145,19 @@ pub fn truncate(fd: &FsObjHandle, length: u64) -> Result<u64, SysCallError> {
     unsafe { syscall2(SysNo::Ftruncate as u64, fd.id().into(), length) }
 }
 
+/// Removes a file with the Linux `unlinkat()` system call.
 pub fn unlink(path: &CStr) -> Result<(), SysCallError> {
     // SAFETY: Invokes a system call and does not directly change any memory of
     // the process.
-    unsafe { syscall1(SysNo::SvsmUnlink as u64, path.as_ptr() as u64).map(|_| ()) }
+    unsafe {
+        syscall3(
+            SysNo::Unlinkat as u64,
+            AT_FDCWD as u64,
+            path.as_ptr() as u64,
+            0,
+        )
+        .map(|_| ())
+    }
 }
 
 /// Creates a directory with the Linux `mkdirat()` system call.
@@ -166,8 +175,17 @@ pub fn mkdir(path: &CStr) -> Result<(), SysCallError> {
     }
 }
 
+/// Removes a directory with the Linux `unlinkat()` system call.
 pub fn rmdir(path: &CStr) -> Result<(), SysCallError> {
     // SAFETY: Invokes a system call and does not directly change any memory of
     // the process.
-    unsafe { syscall1(SysNo::SvsmRmdir as u64, path.as_ptr() as u64).map(|_| ()) }
+    unsafe {
+        syscall3(
+            SysNo::Unlinkat as u64,
+            AT_FDCWD as u64,
+            path.as_ptr() as u64,
+            AT_REMOVEDIR.into(),
+        )
+        .map(|_| ())
+    }
 }
