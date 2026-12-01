@@ -418,3 +418,55 @@ fn test_opendir() {
     unlink(file).unwrap();
     rmdir(dir).unwrap();
 }
+
+/// Checks the errors of creating directories, which follow Linux: EEXIST,
+/// ENOENT and ENOTDIR.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_mkdir_errors() {
+    let dir = c"/test_mkdir_errors";
+    let file = c"/test_mkdir_errors/file";
+
+    mkdir(dir).unwrap();
+    assert_eq!(mkdir(dir), Err(SysCallError::EEXIST));
+    assert_eq!(mkdir(c"/"), Err(SysCallError::EEXIST));
+    assert_eq!(mkdir(c"/no_such_dir/sub"), Err(SysCallError::ENOENT));
+
+    let fd = raw_open(AT_FDCWD, file, O_RDWR | O_CREAT);
+    assert!(fd >= 0);
+    raw_close(fd);
+    assert_eq!(
+        mkdir(c"/test_mkdir_errors/file/sub"),
+        Err(SysCallError::ENOTDIR)
+    );
+
+    unlink(file).unwrap();
+    rmdir(dir).unwrap();
+}
+
+/// Checks that mkdirat() resolves a relative path from the directory
+/// descriptor.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_mkdir_at() {
+    let dir = c"/test_mkdir_at";
+    mkdir(dir).unwrap();
+    let dirfd = raw_open(AT_FDCWD, dir, O_RDONLY | O_DIRECTORY);
+    assert!(dirfd >= 0);
+    let dirfd_arg = dirfd as u64;
+
+    let ret = sys3(SysNo::Mkdirat, dirfd_arg, c"sub".as_ptr() as u64, 0);
+    assert_eq!(ret, Ok(0));
+    // The directory was created in the directory the descriptor refers to.
+    let fd = raw_open(AT_FDCWD, c"/test_mkdir_at/sub", O_RDONLY | O_DIRECTORY);
+    assert!(fd >= 0);
+    raw_close(fd);
+
+    // A descriptor that is not open.
+    let ret = sys3(SysNo::Mkdirat, 1000, c"sub".as_ptr() as u64, 0);
+    assert_eq!(ret, Err(SysCallError::EBADF));
+
+    raw_close(dirfd);
+    rmdir(c"/test_mkdir_at/sub").unwrap();
+    rmdir(dir).unwrap();
+}

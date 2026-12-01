@@ -51,13 +51,13 @@ sys_numbers! {
     Ftruncate = 77,
     ExitGroup = 231,
     Openat = 257,
+    Mkdirat = 258,
     /// Queries the capabilities of the SVSM. Linux has no such call.
     SvsmCapabilities = NR_SVSM_BASE,
     /// TODO: Migrate these syscalls to Linux counterparts.
     SvsmExec = NR_SVSM_BASE + 1,
     SvsmUnlink = NR_SVSM_BASE + 5,
     SvsmReaddir = NR_SVSM_BASE + 7,
-    SvsmMkdir = NR_SVSM_BASE + 8,
     SvsmRmdir = NR_SVSM_BASE + 9,
 }
 
