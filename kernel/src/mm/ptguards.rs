@@ -10,8 +10,8 @@ use crate::cpu::tlb::flush_tlb_global_percpu_range;
 use crate::error::SvsmError;
 use crate::mm::pagetable::with_pgtable_mut;
 use crate::mm::virtualrange::VRangeAlloc;
-use crate::types::{PAGE_SIZE, PAGE_SIZE_2M, PageSize};
-use crate::utils::{MemoryRegion, align_up};
+use crate::types::{PAGE_SIZE, PageSize};
+use crate::utils::MemoryRegion;
 use core::marker::PhantomData;
 use core::mem;
 use core::ops::{Deref, DerefMut};
@@ -26,66 +26,41 @@ pub struct PerCPUPageMappingGuard {
 }
 
 impl PerCPUPageMappingGuard {
-    /// Creates a new [`PerCPUPageMappingGuard`] for the specified physical
-    /// address range and alignment.
-    ///
-    /// # Arguments
-    ///
-    /// * `paddr_start` - The starting physical address of the range.
-    /// * `paddr_end` - The ending physical address of the range.
-    /// * `alignment` - The desired alignment for the mapping.
-    ///
-    /// # Returns
-    ///
-    /// A `Result` containing the [`PerCPUPageMappingGuard`] if successful,
-    /// or an `SvsmError` if an error occurs.
-    ///
-    /// # Panics
-    ///
-    /// Panics if either `paddr_start`, the size, or `paddr_end`, are not
-    /// aligned.
-    pub fn create(
-        paddr_start: PhysAddr,
-        paddr_end: PhysAddr,
-        alignment: usize,
-    ) -> Result<Self, SvsmError> {
-        if paddr_start >= paddr_end {
+    /// Temporarily maps one private physical page of the requested size.
+    pub(crate) fn create(paddr: PhysAddr, page_size: PageSize) -> Result<Self, SvsmError> {
+        let len = usize::from(page_size);
+        if !paddr.is_aligned(len) || paddr.checked_add(len).is_none() {
             return Err(SvsmError::InvalidAddress);
         }
 
-        let align_mask = (PAGE_SIZE << alignment) - 1;
-        let size = paddr_end - paddr_start;
-        assert_eq!((size & align_mask), 0);
-        assert_eq!((paddr_start.bits() & align_mask), 0);
-        assert_eq!((paddr_end.bits() & align_mask), 0);
-
         let flags = PTEntryFlags::data();
-        let huge = ((paddr_start.bits() & (PAGE_SIZE_2M - 1)) == 0)
-            && ((paddr_end.bits() & (PAGE_SIZE_2M - 1)) == 0);
-
-        let mapping = if huge {
-            let range = VRangeAlloc::new_2m(size, 0)?;
-            with_pgtable_mut(|pg| pg.map_region_2m(range.region(), paddr_start, flags, false))?;
-            range
-        } else {
-            let range = VRangeAlloc::new_4k(size, 0)?;
-            with_pgtable_mut(|pg| pg.map_region_4k(range.region(), paddr_start, flags, false))?;
-            range
+        let mapping = match page_size {
+            PageSize::Regular => {
+                let range = VRangeAlloc::new_4k(len, 0)?;
+                with_pgtable_mut(|pg| pg.map_4k(range.region().start(), paddr, flags, false))?;
+                range
+            }
+            PageSize::Huge => {
+                let range = VRangeAlloc::new_2m(len, 0)?;
+                with_pgtable_mut(|pg| pg.map_2m(range.region().start(), paddr, flags, false))?;
+                range
+            }
         };
 
         Ok(Self {
             mapping,
-            phys_base: paddr_start,
+            phys_base: paddr,
         })
     }
 
-    /// Creates a new [`PerCPUPageMappingGuard`] for a 4KB page at the
-    /// specified physical address, or an `SvsmError` if an error occurs.
+    /// Temporarily maps one private 4 KiB page.
     pub fn create_4k(paddr: PhysAddr) -> Result<Self, SvsmError> {
-        let end = paddr
-            .checked_add(PAGE_SIZE)
-            .ok_or(SvsmError::InvalidAddress)?;
-        Self::create(paddr, end, 0)
+        Self::create(paddr, PageSize::Regular)
+    }
+
+    /// Temporarily maps one private 2 MiB page.
+    pub fn create_2m(paddr: PhysAddr) -> Result<Self, SvsmError> {
+        Self::create(paddr, PageSize::Huge)
     }
 
     /// Returns the virtual address associated with the guard.
@@ -136,10 +111,12 @@ impl<T> PerCPUMapping<T> {
     /// The caller must guarantee that the physical address is valid.
     pub unsafe fn create(paddr: PhysAddr) -> Result<Self, SvsmError> {
         let offset = paddr.bits() & (PAGE_SIZE - 1);
-        assert_eq!(offset & (mem::align_of::<T>() - 1), 0);
-        let base = paddr - offset;
-        let size = align_up(offset + mem::size_of::<T>(), PAGE_SIZE);
-        let mapping = PerCPUPageMappingGuard::create(base, base + size, 0)?;
+        let align = mem::align_of::<T>();
+        if align > PAGE_SIZE || !paddr.is_aligned(align) || mem::size_of::<T>() > PAGE_SIZE - offset
+        {
+            return Err(SvsmError::InvalidAddress);
+        }
+        let mapping = PerCPUPageMappingGuard::create_4k(paddr.page_align())?;
         Ok(Self {
             mapping,
             offset,
