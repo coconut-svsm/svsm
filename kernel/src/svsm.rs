@@ -54,7 +54,6 @@ use svsm::mm::pagetable::PageTable;
 use svsm::mm::pagetable::paging_init;
 use svsm::mm::ro_after_init::make_ro_after_init;
 use svsm::mm::validate::init_valid_bitmap;
-use svsm::mm::virtualrange::virt_log_usage;
 #[cfg(feature = "persistence")]
 use svsm::persistence::{persistence_discover, persistence_init};
 use svsm::platform::PageValidateOp;
@@ -600,8 +599,6 @@ fn svsm_init(launch_info: &KernelLaunchInfo) {
 
     #[cfg(feature = "uefivars")]
     uefi_mm_protocol_init().expect("uefi mm protocol failed to initialize");
-
-    virt_log_usage();
 
     if let Err(e) = SVSM_PLATFORM.launch_fw(&boot_params) {
         panic!("Failed to launch FW: {e:?}");

@@ -58,6 +58,7 @@ use crate::error::SvsmError;
 use crate::fs::Directory;
 use crate::locking::{RWLock, SpinLock};
 use crate::mm::SVSM_CONTEXT_SWITCH_SHADOW_STACK;
+use crate::mm::ptguards::has_percpu_mappings;
 use crate::platform::SVSM_PLATFORM;
 use crate::utils::MemoryRegion;
 use alloc::boxed::Box;
@@ -648,6 +649,10 @@ pub fn scheduler_idle() {
 }
 
 fn preemption_checks() {
+    assert!(
+        !has_percpu_mappings(),
+        "cannot schedule with live per-CPU mappings"
+    );
     assert!(irq_nesting_count() == 0);
     assert!(raw_get_tpr() == 0);
 }
