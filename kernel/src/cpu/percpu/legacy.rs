@@ -19,6 +19,7 @@ use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::ShadowStackInit;
 use crate::cpu::apic::init_apic_emulation;
 use crate::cpu::control_regs::{read_cr0, read_cr4};
+use crate::cpu::cpuset::MAX_CPUS;
 use crate::cpu::efer::{disable_syscall_insn, read_efer};
 use crate::cpu::tss::TSS_LIMIT;
 use crate::cpu::vmsa::{init_guest_vmsa, reset_ip};
@@ -32,7 +33,6 @@ use crate::locking::{
 use crate::mm::pagetable::{
     PTEntryFlags, PageTable, init_percpu_pgtable, load_initial_pgtable, with_pgtable_mut,
 };
-use crate::mm::virtualrange::{init_vrange_2m, init_vrange_4k};
 use crate::mm::vm::{Mapping, VMKernelStack, VMPhysMem, VMR, VMRMapping, VMReserved};
 use crate::mm::{
     PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK, SVSM_CONTEXT_SWITCH_STACK, SVSM_PERCPU_BASE,
@@ -119,6 +119,7 @@ impl PerCpuAreas {
         // size of the vector.  The new shared per-CPU area is allocated on
         // the heap so it is globally visible.
         let cpu_index = areas.len();
+        assert!(cpu_index < MAX_CPUS, "CPU index out of range");
         let percpu_shared = Box::leak(Box::new(PerCpuShared::new(apic_id, cpu_index)));
 
         // Leak the box so the allocation persists with a static lifetime,
@@ -529,11 +530,11 @@ impl PerCpu {
         // Map PerCpu data in own page-table
         self.map_self()?;
 
+        // Keep both temporary windows out of the ordinary VMR allocator.
+        self.initialize_vm_ranges()?;
+
         // Allocate the linker-defined CPU-local data in this CPU's VMR.
         self.percpu_area.map(self)?;
-
-        // Reserve ranges and initialize allocator for temporary mappings
-        self.initialize_vm_ranges()?;
 
         let init_shadow_stack = cpu_has_feat(Feature::CetSS)
             .then(|| self.allocate_init_shadow_stack())
@@ -592,8 +593,6 @@ impl PerCpu {
         init_double_fault_shadow_stack(exception_stacks.double_fault_shadow);
         setup_tss(double_fault_stack().unwrap());
         init_isst(double_fault_shadow_stack());
-        init_vrange_4k();
-        init_vrange_2m();
     }
 
     // Setup code which needs to run on the target CPU
