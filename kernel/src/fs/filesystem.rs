@@ -11,7 +11,6 @@ use crate::error::SvsmError;
 use crate::locking::{RWLock, SpinLock};
 use crate::mm::PageRef;
 
-use core::cmp::min;
 use syscall::SeekMode;
 
 extern crate alloc;
@@ -211,42 +210,6 @@ impl FileHandle {
     pub fn truncate(&self, offset: usize) -> Result<usize, SvsmError> {
         self.check_write()?;
         self.file.truncate(offset)
-    }
-
-    fn seek_abs_locked(&self, current: &mut usize, pos: usize) {
-        *current = min(pos, self.file.size())
-    }
-
-    /// Change the current file offset to an absolute position.
-    ///
-    /// # Arguments
-    ///
-    /// - `pos`: intended new file offset value.
-    pub fn seek_abs(&self, pos: usize) {
-        let mut current = self.current.lock();
-        self.seek_abs_locked(&mut current, pos)
-    }
-
-    /// Change the current file offset relative to the current position.
-    ///
-    /// # Arguments
-    ///
-    /// - `offset`: Signed value to add to current file position.
-    pub fn seek_rel(&self, offset: isize) {
-        let mut current = self.current.lock();
-        let pos = current.checked_add_signed(offset).unwrap_or(0);
-        self.seek_abs_locked(&mut current, pos);
-    }
-
-    /// Set the current file offset relative to the end of file.
-    ///
-    /// # Arguments
-    ///
-    /// - `offset`: Value to subtract from end-of-file position.
-    pub fn seek_end(&self, offset: usize) {
-        let mut current = self.current.lock();
-        let pos = self.file.size().saturating_sub(offset);
-        *current = pos;
     }
 
     /// Change the current file offset like the Linux lseek().
@@ -947,36 +910,6 @@ pub fn position(fh: &FileHandle) -> usize {
     fh.position()
 }
 
-/// Set the file offset to an absolute position.
-///
-/// # Arguements
-///
-/// - `fh`: Filehandle for the seek operation.
-/// - `pos`: new file offset value to be set.
-pub fn seek_abs(fh: &FileHandle, pos: usize) {
-    fh.seek_abs(pos)
-}
-
-/// Set the file offset relative to the current offset
-///
-/// # Arguements
-///
-/// - `fh`: Filehandle for the seek operation.
-/// - `offset`: Signed value to add to current file offset.
-pub fn seek_rel(fh: &FileHandle, offset: isize) {
-    fh.seek_rel(offset)
-}
-
-/// Set the file offset relative to end-of-file
-///
-/// # Arguements
-///
-/// - `fh`: Filehandle for the seek operation.
-/// - `offset`: Value to subtract from end-of-file offset.
-pub fn seek_end(fh: &FileHandle, offset: usize) {
-    fh.seek_end(offset)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1126,7 +1059,7 @@ mod tests {
 
         assert_eq!(fh.size(), 512);
 
-        fh.seek_abs(256);
+        fh.seek(SeekMode::Absolute, 256).unwrap();
         let buf2: [u8; 512] = [0xcc; 512];
         let result = write(&fh, &buf2).unwrap();
         assert_eq!(result, 512);
@@ -1134,7 +1067,7 @@ mod tests {
         assert_eq!(fh.size(), 768);
 
         let mut buf3: [u8; 1024] = [0; 1024];
-        fh.seek_abs(0);
+        fh.seek(SeekMode::Absolute, 0).unwrap();
         let result = read(&fh, &mut buf3).unwrap();
         assert_eq!(result, 768);
 
