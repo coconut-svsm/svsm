@@ -83,10 +83,6 @@ impl CpuLaunch {
         )
     }
 
-    pub fn percpu(&self) -> &'static PerCpu {
-        self.percpu
-    }
-
     pub fn shared(&self) -> &'static PerCpuShared {
         self.shared
     }

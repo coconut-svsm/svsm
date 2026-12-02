@@ -68,7 +68,9 @@ use svsm::protocols::uefivars::uefi_mm_protocol_init;
 use svsm::sev::secrets_page_mut;
 use svsm::svsm_paging::enumerate_early_boot_regions;
 use svsm::svsm_paging::invalidate_early_boot_memory;
-use svsm::task::{KernelThreadStartInfo, current_stack, schedule_init, start_kernel_task};
+use svsm::task::{
+    KernelThreadStartInfo, current_stack, schedule_init, setup_idle_task, start_kernel_task,
+};
 use svsm::types::PAGE_SIZE;
 use svsm::utils::MemoryRegion;
 use svsm::utils::ScopedMut;
@@ -411,9 +413,7 @@ unsafe fn svsm_start(
     // SAFETY: the pointer to the launch information is the correct start
     // parameter for the startup routine.
     let start_info = unsafe { KernelThreadStartInfo::new_unsafe(svsm_main, li as usize) };
-    bsp_percpu
-        .setup_bsp_idle_task(start_info)
-        .expect("Failed to allocate idle task for BSP");
+    setup_idle_task(start_info).expect("Failed to allocate idle task for BSP");
 
     platform
         .env_setup_late(debug_serial_port)
