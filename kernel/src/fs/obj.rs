@@ -102,20 +102,6 @@ impl FsObj {
         fh.truncate(length)
     }
 
-    pub fn readdir(&self) -> Result<Option<(FileName, DirEntry)>, SvsmError> {
-        let FsObjEntry::Directory(dh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
-        };
-
-        let mut next = dh.next.lock();
-        let Some(name) = dh.list.get(*next) else {
-            return Ok(None);
-        };
-        *next += 1;
-        let dirent = dh.dir.lookup_entry(name)?;
-        Ok(Some((name.clone(), dirent)))
-    }
-
     /// Returns the directory this object refers to.
     ///
     /// # Returns
@@ -204,6 +190,7 @@ mod tests {
         // A write after seeking back still appends.
         obj.seek(SeekMode::Absolute, 0).unwrap();
         obj.write_buffer(&SliceRefBuffer::new(b"cd")).unwrap();
+        assert_eq!(obj.seek(SeekMode::End, 0).unwrap(), 4);
 
         let mut buf = [0u8; 4];
         obj.seek(SeekMode::Absolute, 0).unwrap();
@@ -217,6 +204,7 @@ mod tests {
         assert_eq!(other.write(b"ef").unwrap(), 2);
         obj.write_buffer(&SliceRefBuffer::new(b"gh")).unwrap();
         assert_eq!(other.write(b"ij").unwrap(), 2);
+        assert_eq!(obj.seek(SeekMode::End, 0).unwrap(), 10);
 
         let mut buf = [0u8; 10];
         obj.seek(SeekMode::Absolute, 0).unwrap();
@@ -285,12 +273,6 @@ mod tests {
         assert_eq!(name, "file2");
         assert!(obj.dir_entry_at(2).unwrap().is_none());
         assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 0);
-
-        // readdir() continues at a position set before.
-        obj.with_dir_position(|pos| *pos = 1).unwrap();
-        let (name, _) = obj.readdir().unwrap().unwrap();
-        assert_eq!(name, "file2");
-        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 2);
 
         // Like on Linux, a position after the last entry is kept.
         obj.with_dir_position(|pos| *pos = 10).unwrap();

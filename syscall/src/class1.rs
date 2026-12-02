@@ -6,11 +6,13 @@
 
 use super::call::{SysCallError, syscall2, syscall3, syscall4};
 use super::def::{
-    AT_FDCWD, AT_REMOVEDIR, FileFlags, FileModes, O_APPEND, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR,
-    O_TRUNC, O_WRONLY, SeekMode,
+    AT_FDCWD, AT_REMOVEDIR, DT_DIR, Dirent64Header, F_NAME_SIZE, FileFlags, FileModes, FileType,
+    O_APPEND, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, SeekMode,
 };
 use super::{DirEnt, Obj, ObjHandle, SysNo};
 use core::ffi::CStr;
+use core::mem::size_of;
+use zerocopy::FromBytes;
 
 #[derive(Debug)]
 pub struct FsObjHandle(ObjHandle);
@@ -43,17 +45,73 @@ pub fn opendir(path: &CStr) -> Result<FsObjHandle, SysCallError> {
     }
 }
 
+/// Converts a directory entry returned by the readdir system call into a
+/// [`DirEnt`].
+fn dirent(name: &[u8], d_type: u8) -> DirEnt {
+    let mut entry = DirEnt::default();
+    // The name stays NUL-terminated.
+    let len = name.len().min(F_NAME_SIZE - 1);
+    entry.file_name[..len].copy_from_slice(&name[..len]);
+    entry.file_type = if d_type == DT_DIR {
+        FileType::Directory
+    } else {
+        FileType::File
+    };
+    entry
+}
+
+/// Reads the next entries of a directory, with the Linux `getdents64()`
+/// system call. Returns the number of entries stored in `dirents`, which is 0
+/// at the end of the directory.
 pub fn readdir(fs: &FsObjHandle, dirents: &mut [DirEnt]) -> Result<usize, SysCallError> {
-    // SAFETY: SvsmReaddir is supported syscall number by the svsm kernel.
-    unsafe {
-        syscall3(
-            SysNo::SvsmReaddir as u64,
-            fs.id().into(),
-            dirents.as_mut_ptr() as u64,
-            dirents.len() as u64,
-        )
-        .map(|ret| ret.try_into().unwrap())
+    // Large enough for at least one entry with a name of 255 bytes, NAME_MAX
+    // on Linux. The file system does not limit the length of a name yet, and
+    // the system call fails with EINVAL for an entry that does not fit.
+    let mut buf = [0u8; 512];
+    let mut count = 0;
+
+    while count < dirents.len() {
+        // SAFETY: The system call writes at most `buf.len()` bytes to `buf`.
+        let len = unsafe {
+            syscall3(
+                SysNo::Getdents64 as u64,
+                fs.id().into(),
+                buf.as_mut_ptr() as u64,
+                buf.len() as u64,
+            )
+        }? as usize;
+        if len == 0 {
+            break;
+        }
+
+        let mut pos = 0;
+        let mut last_off = 0;
+        while pos < len {
+            if count == dirents.len() {
+                // Continue after the last entry stored with the next call, so
+                // that the remaining entries are not lost.
+                seek(fs, last_off, SeekMode::Absolute)?;
+                return Ok(count);
+            }
+
+            let (header, _) =
+                Dirent64Header::read_from_prefix(&buf[pos..len]).map_err(|_| SysCallError::EIO)?;
+            let reclen = usize::from(header.d_reclen);
+            let name_start = pos + size_of::<Dirent64Header>();
+            if reclen <= size_of::<Dirent64Header>() || pos + reclen > len {
+                return Err(SysCallError::EIO);
+            }
+            let name = &buf[name_start..pos + reclen];
+            let name_len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+
+            dirents[count] = dirent(&name[..name_len], header.d_type);
+            count += 1;
+            last_off = header.d_off;
+            pos += reclen;
+        }
     }
+
+    Ok(count)
 }
 
 /// Opens a file with the Linux `openat()` system call. A mode without
