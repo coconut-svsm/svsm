@@ -117,3 +117,15 @@ fn test_truncate() {
 
     unlink(path).unwrap();
 }
+
+/// Checks the errors of I/O on a directory, which follow Linux: reading is
+/// EISDIR, writing EBADF and truncating EINVAL.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_directory_io() {
+    let dir = opendir(c"/").unwrap();
+    let mut buf = [0u8; 8];
+    assert_eq!(read(&dir, &mut buf), Err(SysCallError::EISDIR));
+    assert_eq!(write(&dir, b"x"), Err(SysCallError::EBADF));
+    assert_eq!(truncate(&dir, 0), Err(SysCallError::EINVAL));
+}

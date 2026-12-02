@@ -6,7 +6,7 @@
 
 extern crate alloc;
 
-use super::{Buffer, DirEntry, Directory, FileHandle, FileName};
+use super::{Buffer, DirEntry, Directory, FileHandle, FileName, FsError};
 use crate::error::SvsmError;
 use crate::syscall::Obj;
 use alloc::sync::Arc;
@@ -57,7 +57,7 @@ impl FsObj {
 
     pub fn read_buffer(&self, buffer: &mut dyn Buffer) -> Result<usize, SvsmError> {
         let FsObjEntry::File(fh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
+            return Err(SvsmError::FileSystem(FsError::is_dir()));
         };
 
         fh.read_buffer(buffer)
@@ -65,7 +65,7 @@ impl FsObj {
 
     pub fn write_buffer(&self, buffer: &dyn Buffer) -> Result<usize, SvsmError> {
         let FsObjEntry::File(fh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
+            return Err(SvsmError::FileSystem(FsError::is_dir()));
         };
 
         fh.write_buffer(buffer)
@@ -98,7 +98,7 @@ impl FsObj {
 
     pub fn truncate(&self, length: usize) -> Result<usize, SvsmError> {
         let FsObjEntry::File(fh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
+            return Err(SvsmError::FileSystem(FsError::is_dir()));
         };
 
         fh.truncate(length)
