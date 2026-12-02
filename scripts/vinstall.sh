@@ -115,24 +115,28 @@ trap 'rm -rf "$TMPDIR"' EXIT
 # Fetch Verus source code
 fetch_code https://github.com/verus-lang/verus.git "$VERUS_REV" "$VERUS_DIR"
 
+VERUS_BUILD_DIR="$VERUS_DIR/source/target-verus/release"
+build_z3() {
 # Build and install Z3 from source if not exists or version is wrong
 if ! (z3 --version | grep -q "$VERUS_Z3_VERSION") &> /dev/null || $FORCE_INSTALL; then
     fetch_code https://github.com/Z3Prover/z3 "$VERUS_Z3_REV" "$TMPDIR/z3"
     pushd "$TMPDIR/z3" > /dev/null
     python3 scripts/mk_make.py
     pushd build && make -j$(nproc)
-    cp z3 $VERUS_DIR/source
+    cp z3 $VERUS_BUILD_DIR
     popd > /dev/null
     popd > /dev/null
 else
     echo "Z3 found and version matches $VERUS_Z3_VERSION, skipping build."
-    cp $(which z3) $VERUS_DIR/source
+    cp $(which z3) $VERUS_BUILD_DIR
 fi
+}
 
 # Build and install Verus from source
 pushd $VERUS_DIR/source
 rustup component add rust-src rustc-dev llvm-tools-preview --toolchain $RUSTUP_TOOLCHAIN
 cargo build --release
 popd > /dev/null
-install_verus_assets "$VERUS_DIR/source/target-verus/release" "$VERUS_INSTALL_DIR"
-rm -r $TMPDIR
+build_z3
+install_verus_assets "$VERUS_BUILD_DIR" "$VERUS_INSTALL_DIR"
+rm -rf $TMPDIR
