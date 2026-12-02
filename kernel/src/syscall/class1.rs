@@ -75,7 +75,11 @@ pub fn sys_write(obj_id: u32, user_addr: usize, bytes: usize) -> Result<u64, Sys
     fs_obj
         .write_buffer(&buffer)
         .map(|b| b as u64)
-        .map_err(SysCallError::from)
+        .map_err(|err| match err {
+            // Like on Linux, a directory is not open for writing.
+            SvsmError::FileSystem(FsError::IsDir) => EBADF,
+            err => SysCallError::from(err),
+        })
 }
 
 pub fn sys_seek(obj_id: u32, offset: i64, whence: u32) -> Result<u64, SysCallError> {
@@ -102,8 +106,7 @@ pub fn sys_truncate(obj_id: u32, length: i64) -> Result<u64, SysCallError> {
     // Linux reports a descriptor that is not open for writing, or is not a
     // regular file, as EINVAL.
     fs_obj.truncate(length).map_err(|e| match e {
-        SvsmError::NotSupported
-        | SvsmError::FileSystem(FsError::ReadOnly | FsError::NotSupported) => EINVAL,
+        SvsmError::FileSystem(FsError::ReadOnly | FsError::NotSupported | FsError::IsDir) => EINVAL,
         e => SysCallError::from(e),
     })?;
 
