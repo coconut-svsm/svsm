@@ -217,13 +217,11 @@ pub fn sys_readdir(obj_id: u32, dirents: usize, size: usize) -> Result<u64, SysC
             );
         }
 
-        if let DirEntry::File(f) = dirent {
-            new_entry.file_type = FileType::File;
-            new_entry.file_size = f.size().try_into().unwrap();
+        new_entry.file_type = if dirent.is_dir() {
+            FileType::Directory
         } else {
-            new_entry.file_type = FileType::Directory;
-            new_entry.file_size = 0;
-        }
+            FileType::File
+        };
 
         user_dirents.write(i, new_entry)?;
     }
