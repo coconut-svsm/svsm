@@ -11,7 +11,7 @@ use crate::address::Address;
 use crate::address::PhysAddr;
 use crate::cpu::cpulaunch::{CpuLaunch, initialize_cpu};
 use crate::cpu::idt::load_static_idt;
-use crate::cpu::percpu::{PERCPU_AREAS, PerCpu, PerCpuShared, cpu_idle_loop};
+use crate::cpu::percpu::{PERCPU_AREAS, PerCpuShared, cpu_idle_loop};
 use crate::cpu::shadow_stack::{
     MODE_64BIT, S_CET, SCetFlags, initial_shadow_stack, is_cet_ss_enabled,
 };
@@ -70,24 +70,13 @@ fn start_cpu(
     ap_start_context_ref: Option<&ApStartContextRef>,
 ) -> Result<(), SvsmError> {
     let start_rip: u64 = start_ap_entry as *const () as usize as u64;
-    let percpu = PerCpu::alloc()?;
-    let pgtable = new_pgtable()?;
-    let (pgtable, context_switch_stack, init_shadow_stack, exception_stacks) =
-        percpu.setup(pgtable, percpu_shared.cpu_index())?;
-
-    let stack_slot = context_switch_stack
+    let mut launch = Box::new(CpuLaunch::new_application(percpu_shared, new_pgtable()?)?);
+    let stack_slot = launch
+        .context_switch_stack()
         .checked_sub(size_of::<*mut CpuLaunch>())
         .unwrap();
-    let stack_slot_paddr = pgtable.phys_addr(stack_slot)?;
+    let stack_slot_paddr = launch.pgtable().phys_addr(stack_slot)?;
     let stack_slot_vaddr = phys_to_virt(stack_slot_paddr);
-    let mut launch = Box::new(CpuLaunch::new_application(
-        percpu,
-        percpu_shared,
-        pgtable,
-        context_switch_stack,
-        init_shadow_stack,
-        exception_stacks,
-    ));
     let initial_context = launch.get_initial_context(start_rip);
     platform.prepare_cpu(&mut launch, &initial_context)?;
     let svsm_vmsa = launch.svsm_vmsa_info();
@@ -229,7 +218,9 @@ extern "C" fn start_ap(launch: *mut CpuLaunch) -> ! {
     // SAFETY: the BSP created this pointer with Box::into_raw() and transfers
     // ownership exactly once through the initial AP stack slot.
     let launch = unsafe { Box::from_raw(launch) };
-    initialize_cpu(*launch, &**SVSM_PLATFORM).expect("Failed to initialize AP");
+    // SAFETY: The AP is running on its launch root before it consumes the
+    // record passed through its initial stack.
+    unsafe { initialize_cpu(*launch, &**SVSM_PLATFORM) }.expect("Failed to initialize AP");
     load_static_idt();
 
     if is_cet_ss_enabled() {

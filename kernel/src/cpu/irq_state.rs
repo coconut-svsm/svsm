@@ -128,7 +128,7 @@ pub fn raw_get_tpr() -> usize {
 
 const TPR_LIMIT: usize = 16;
 
-/// This structure keeps track of PerCpu IRQ states. It tracks the original IRQ
+/// This structure keeps track of per-CPU IRQ state. It tracks the original IRQ
 /// state and how deep IRQ-disable calls have been nested. The use of atomics
 /// is necessary for interior mutability and to make state modifications safe
 /// wrt. to IRQs.

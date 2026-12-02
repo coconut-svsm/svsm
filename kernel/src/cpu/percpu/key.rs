@@ -13,7 +13,9 @@ use core::marker::PhantomData;
 use core::mem::{MaybeUninit, offset_of};
 #[cfg(target_os = "none")]
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+#[cfg(target_os = "none")]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::address::VirtAddr;
 use crate::cpu::cpuset::MAX_CPUS;
@@ -23,7 +25,7 @@ use crate::error::SvsmError;
 #[cfg(target_os = "none")]
 use crate::mm::TryPtr;
 #[cfg(target_os = "none")]
-use crate::mm::vm::{Mapping, VMFileMappingFlags, VMR, VMalloc};
+use crate::mm::vm::{Mapping, VMFileMappingFlags, VMalloc};
 use crate::mm::{
     SIZE_1K, SIZE_1M, STACK_TOTAL_SIZE, SVSM_PERCPU_BASE, SVSM_PERCPU_TEMP_BASE_2M,
     SVSM_XSAVE_AREA_BASE,
@@ -151,101 +153,45 @@ pub(crate) fn mark_percpu_ready(cpu_index: usize) {
 #[cfg(not(target_os = "none"))]
 pub(crate) fn mark_percpu_ready(_cpu_index: usize) {}
 
-/// An allocated copy of the linker-defined per-CPU data section.
-#[derive(Debug)]
-pub(super) struct PerCpuArea {
-    #[cfg(target_os = "none")]
-    mapping: Mapping,
-    initialized: AtomicBool,
+/// Allocate the backing pages for the fixed section mapping.
+#[cfg(target_os = "none")]
+pub(in crate::cpu) fn allocate_percpu_section(
+    cpu_index: usize,
+) -> Result<(VirtAddr, Mapping), SvsmError> {
+    let mapping = VMalloc::new_mapping(
+        percpu_section_size(),
+        VMFileMappingFlags::Read | VMFileMappingFlags::Write,
+    )?;
+    Ok((percpu_section_base(cpu_index), mapping))
 }
 
-impl PerCpuArea {
-    /// Allocate and initialize a new per-CPU data area.
-    #[cfg(target_os = "none")]
-    pub(super) fn new() -> Result<Self, SvsmError> {
-        let size = percpu_section_size();
-        let mapping =
-            VMalloc::new_mapping(size, VMFileMappingFlags::Read | VMFileMappingFlags::Write)?;
-        Ok(Self {
-            mapping,
-            initialized: AtomicBool::new(false),
-        })
+/// Initialize the target CPU's copy of the linker template and install GS.
+///
+/// # Safety
+/// This must be called once on the target CPU with its section mapped private
+/// and writable in the active page table. The mappings must live for the
+/// lifetime of the CPU, and no local keys may be borrowed yet.
+#[cfg(target_os = "none")]
+pub(in crate::cpu) unsafe fn initialize_percpu_area(cpu_index: usize) {
+    let start = ptr::addr_of!(percpu_start);
+    let size = percpu_section_size();
+    let base = percpu_section_base(cpu_index).as_mut_ptr::<u8>();
+
+    // SAFETY: The caller guarantees that the CPU's separate section copy is
+    // mapped, writable, and not in use. The header starts at the aligned base.
+    unsafe {
+        ptr::copy_nonoverlapping(start, base, size);
+        base.cast::<PerCpuHeader>().write(PerCpuHeader {
+            self_ptr: base.cast(),
+            ready: AtomicBool::new(false),
+        });
+        write_msr(MSR_GS_BASE, percpu_gs_base(cpu_index) as u64);
     }
-
-    /// Construct an inert per-CPU area for host-side unit tests.
-    #[cfg(not(target_os = "none"))]
-    pub(super) fn new() -> Result<Self, SvsmError> {
-        Ok(Self {
-            initialized: AtomicBool::new(false),
-        })
-    }
-
-    /// Insert this area's backing storage into its per-CPU virtual range.
-    #[cfg(target_os = "none")]
-    pub(super) fn map(&self, vm_range: &VMR, cpu_index: usize) -> Result<(), SvsmError> {
-        vm_range.insert_at(percpu_section_base(cpu_index), self.mapping.clone())?;
-        Ok(())
-    }
-
-    /// Host-side tests do not allocate a separate per-CPU mapping.
-    #[cfg(not(target_os = "none"))]
-    pub(super) fn map(
-        &self,
-        _vm_range: &crate::mm::vm::VMR,
-        _cpu_index: usize,
-    ) -> Result<(), SvsmError> {
-        Ok(())
-    }
-
-    /// Copy the linker template into the mapped area on its target CPU.
-    #[cfg(target_os = "none")]
-    pub(super) fn initialize(&self, cpu_index: usize) -> bool {
-        if self.initialized.swap(true, Ordering::Acquire) {
-            return false;
-        }
-
-        let start = ptr::addr_of!(percpu_start);
-        let size = percpu_section_size();
-        let base = percpu_section_base(cpu_index).as_mut_ptr::<u8>();
-
-        // SAFETY: `map()` established a writable mapping of at least `size`
-        // bytes in the active target CPU's page table. The linker symbols
-        // bound the initialized template, which does not overlap that mapping.
-        // The header is the first object in the template, so it is valid and
-        // properly aligned at `base` and can be updated before the area is used.
-        unsafe {
-            ptr::copy_nonoverlapping(start, base, size);
-            base.cast::<PerCpuHeader>().write(PerCpuHeader {
-                self_ptr: base.cast(),
-                ready: AtomicBool::new(false),
-            });
-        }
-
-        true
-    }
-
-    /// Host-side tests use the linker template directly.
-    #[cfg(not(target_os = "none"))]
-    pub(super) fn initialize(&self, _cpu_index: usize) -> bool {
-        !self.initialized.swap(true, Ordering::Acquire)
-    }
-
-    /// Make this the active per-CPU data area on the current CPU.
-    #[cfg(target_os = "none")]
-    pub(super) fn load(cpu_index: usize) {
-        // SAFETY: The relocation delta makes a GS-relative reference to a
-        // symbol in the linker template resolve to the corresponding address
-        // in this CPU's mapped copy. The area remains allocated for the CPU's
-        // lifetime.
-        unsafe {
-            write_msr(MSR_GS_BASE, percpu_gs_base(cpu_index) as u64);
-        }
-    }
-
-    /// Host tests use the linker template directly and need no `%GS` setup.
-    #[cfg(not(target_os = "none"))]
-    pub(super) fn load(_cpu_index: usize) {}
 }
+
+/// Host tests use the linker template directly and need no GS setup.
+#[cfg(not(target_os = "none"))]
+pub(in crate::cpu) unsafe fn initialize_percpu_area(_cpu_index: usize) {}
 
 /// Storage backing a [`PerCpuKey`].
 ///

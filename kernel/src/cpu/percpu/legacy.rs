@@ -6,15 +6,11 @@
 
 extern crate alloc;
 
-use super::super::cpulaunch::ExceptionStacks;
-use super::super::features::{Feature, cpu_has_feat};
 use super::super::ipi::IpiState;
-use super::super::shadow_stack::init_shadow_stack;
 use super::super::smp::this_cpu_shared;
 use super::key::{percpu_caa_base, percpu_vmsa_base};
 use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::IrqGuard;
-use crate::cpu::ShadowStackInit;
 use crate::cpu::apic::init_apic_emulation;
 use crate::cpu::cpuset::MAX_CPUS;
 use crate::cpu::tlb::flush_tlb_global_percpu_page;
@@ -24,13 +20,6 @@ use crate::locking::{
     LockGuard, RWLock, RWLockIrqSafe, ReadLockGuardIrqSafe, SpinLock, WriteLockGuardIrqSafe,
 };
 use crate::mm::pagetable::{PTEntryFlags, PageTable, with_pgtable_mut};
-use crate::mm::vm::{VMKernelStack, VMPhysMem, VMR, VMReserved};
-use crate::mm::{
-    PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK, SVSM_CONTEXT_SWITCH_STACK, SVSM_PERCPU_BASE,
-    SVSM_PERCPU_END, SVSM_PERCPU_TEMP_BASE_2M, SVSM_PERCPU_TEMP_BASE_4K, SVSM_PERCPU_TEMP_SIZE_2M,
-    SVSM_PERCPU_TEMP_SIZE_4K, SVSM_SHADOW_STACK_ISST_DF_BASE, SVSM_SHADOW_STACKS_INIT_TASK,
-    SVSM_STACK_IST_DF_BASE, virt_to_phys,
-};
 use crate::requests::SvsmCaa;
 use crate::sev::utils::RMPFlags;
 use crate::sev::vmsa::VmsaPage;
@@ -42,19 +31,15 @@ use crate::task::wake_and_schedule_task;
 use crate::types::{PAGE_SIZE, PageSize};
 use crate::utils::MemoryRegion;
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::mem::offset_of;
-use core::mem::size_of;
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 use core::slice::Iter;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering;
 use cpuarch::vmsa::VMSA;
-
-use super::key::PerCpuArea;
 
 // PERCPU areas virtual addresses into shared memory
 pub static PERCPU_AREAS: PerCpuAreas = PerCpuAreas::new();
@@ -403,6 +388,7 @@ pub(crate) fn update_guest_mappings() -> Result<(), SvsmError> {
 #[test]
 fn guest_mapping_slots_remap_and_clear() {
     use crate::mm::pagetable::with_pgtable;
+    use crate::mm::{PageBox, virt_to_phys};
     use crate::platform::SVSM_PLATFORM;
     use crate::task::set_affinity;
     use bootdefs::platform::SvsmPlatformType;
@@ -481,219 +467,6 @@ fn guest_mapping_slots_remap_and_clear() {
 
 // Expose the offset of critical shared per-CPU fields to assembly.
 pub const PERCPU_SHARED_INDEX_OFFSET: usize = offset_of!(PerCpuShared, cpu_index);
-
-const _: () = assert!(size_of::<PerCpu>() <= PAGE_SIZE);
-
-/// CPU-local data.
-///
-/// While the contents of this struct are never accessed outside the local CPU
-/// (except for the [`PerCpuShared`] portion), reentrant access to the structure
-/// from preempted context essentially behaves as concurrent access, since
-/// the preemption may happen at any instruction boundary. If we use interior
-/// mutability types, the reentrant access may lead to undefined behavior.
-/// Thus, we require that the type is [`Sync`]. This is currently enforced by
-/// protecting mutable fields with a [`RWLock`]. To avoid deadlocks, only the
-/// non-blocking methods in the lock are used, causing an immediate panic when a
-/// reentrant access is attempted.
-///
-/// If the [`Sync`] requirement below breaks your build, it means you introduced
-/// interior mutability, which is not safe.
-#[derive(Debug)]
-pub struct PerCpu
-where
-    Self: Sync,
-{
-    /// Linker-defined CPU-local variables accessed through `%GS`.
-    pub(super) percpu_area: PerCpuArea,
-
-    /// PerCpu Virtual Memory Range
-    vm_range: VMR,
-}
-
-impl PerCpu {
-    /// Creates a new default [`PerCpu`] struct.
-    fn new() -> Result<Self, SvsmError> {
-        Ok(Self {
-            percpu_area: PerCpuArea::new()?,
-            vm_range: {
-                let mut vmr = VMR::new(SVSM_PERCPU_BASE, SVSM_PERCPU_END, PTEntryFlags::GLOBAL)?;
-                vmr.set_per_cpu(true);
-                vmr
-            },
-        })
-    }
-
-    /// Creates a new default [`PerCpu`] struct, allocates it via the page
-    /// allocator and adds it to the global per-cpu area list.
-    pub fn alloc() -> Result<&'static Self, SvsmError> {
-        let page = PageBox::try_new(Self::new()?)?;
-        let percpu = PageBox::leak(page);
-        Ok(percpu)
-    }
-
-    pub fn init_page_table(&self) -> Result<(), SvsmError> {
-        // SAFETY: The per-CPU address range is fully aligned to top-level
-        // paging boundaries.
-        unsafe {
-            self.vm_range.initialize()?;
-        }
-        Ok(())
-    }
-
-    fn allocate_stack(&self, base: VirtAddr) -> Result<VirtAddr, SvsmError> {
-        let stack = VMKernelStack::new()?;
-        let top_of_stack = (base + stack.top_of_stack()).align_down(16);
-
-        self.vm_range.insert_at(base, Arc::new(stack))?;
-
-        Ok(top_of_stack)
-    }
-
-    fn allocate_shadow_stack(
-        &self,
-        base: VirtAddr,
-        init: ShadowStackInit,
-    ) -> Result<VirtAddr, SvsmError> {
-        let shadow_stack = VMKernelStack::new_shadow()?;
-        let offset = shadow_stack.top_of_stack();
-        let shadow_stack_page = shadow_stack.shadow_page();
-        let shadow_stack_base = self.vm_range.insert_at(base, Arc::new(shadow_stack))?;
-        let (_, ssp) = init_shadow_stack(&shadow_stack_page, shadow_stack_base + offset, init);
-        Ok(ssp)
-    }
-
-    fn allocate_init_shadow_stack(&self) -> Result<VirtAddr, SvsmError> {
-        self.allocate_shadow_stack(SVSM_SHADOW_STACKS_INIT_TASK, ShadowStackInit::Init)
-    }
-
-    fn allocate_context_switch_stack(&self) -> Result<VirtAddr, SvsmError> {
-        self.allocate_stack(SVSM_CONTEXT_SWITCH_STACK)
-    }
-
-    fn allocate_context_switch_shadow_stack(&self) -> Result<(), SvsmError> {
-        self.allocate_shadow_stack(
-            SVSM_CONTEXT_SWITCH_SHADOW_STACK,
-            ShadowStackInit::ContextSwitch,
-        )?;
-        Ok(())
-    }
-
-    fn allocate_ist_stacks(&self) -> Result<VirtAddr, SvsmError> {
-        self.allocate_stack(SVSM_STACK_IST_DF_BASE)
-    }
-
-    fn allocate_isst_shadow_stacks(&self) -> Result<VirtAddr, SvsmError> {
-        self.allocate_shadow_stack(SVSM_SHADOW_STACK_ISST_DF_BASE, ShadowStackInit::Exception)
-    }
-
-    pub fn map_self(&self) -> Result<(), SvsmError> {
-        let vaddr = VirtAddr::from(ptr::from_ref(self));
-        let paddr = virt_to_phys(vaddr);
-        let self_mapping = VMPhysMem::new_mapping(paddr, PAGE_SIZE, true);
-        self.vm_range.insert_at(SVSM_PERCPU_BASE, self_mapping)?;
-        Ok(())
-    }
-
-    fn initialize_vm_ranges(&self, cpu_index: usize) -> Result<(), SvsmError> {
-        // Reserve the guest slots and their guard pages in the VMR.
-        let guest_start = percpu_caa_base(cpu_index) - PAGE_SIZE;
-        let guest_end = percpu_vmsa_base(cpu_index) + 2 * PAGE_SIZE;
-        self.vm_range.insert_at(
-            guest_start,
-            VMReserved::new_mapping(guest_end - guest_start),
-        )?;
-
-        let temp_mapping_4k = VMReserved::new_mapping(SVSM_PERCPU_TEMP_SIZE_4K);
-        self.vm_range
-            .insert_at(SVSM_PERCPU_TEMP_BASE_4K, temp_mapping_4k)?;
-
-        let temp_mapping_2m = VMReserved::new_mapping(SVSM_PERCPU_TEMP_SIZE_2M);
-        self.vm_range
-            .insert_at(SVSM_PERCPU_TEMP_BASE_2M, temp_mapping_2m)?;
-
-        Ok(())
-    }
-
-    fn finish_page_table(&self, pgtable: &mut PageTable) {
-        self.vm_range.populate(pgtable);
-    }
-
-    pub fn dump_vm_ranges(&self) {
-        self.vm_range.dump_ranges();
-    }
-
-    pub fn setup(
-        &self,
-        mut pgtable: PageBox<PageTable>,
-        cpu_index: usize,
-    ) -> Result<
-        (
-            PageBox<PageTable>,
-            VirtAddr,
-            Option<VirtAddr>,
-            ExceptionStacks,
-        ),
-        SvsmError,
-    > {
-        self.init_page_table()?;
-
-        // Map PerCpu data in own page-table
-        self.map_self()?;
-
-        // Keep fixed guest and temporary slots out of the VMR allocator.
-        self.initialize_vm_ranges(cpu_index)?;
-
-        // Allocate the linker-defined CPU-local data in this CPU's VMR.
-        self.percpu_area.map(&self.vm_range, cpu_index)?;
-
-        let init_shadow_stack = cpu_has_feat(Feature::CetSS)
-            .then(|| self.allocate_init_shadow_stack())
-            .transpose()?;
-
-        // Allocate per-cpu context switch stack
-        let context_switch_stack = self.allocate_context_switch_stack()?;
-
-        if cpu_has_feat(Feature::CetSS) {
-            self.allocate_context_switch_shadow_stack()?;
-        }
-
-        // Allocate IST stacks
-        let double_fault = self.allocate_ist_stacks()?;
-
-        let double_fault_shadow = cpu_has_feat(Feature::CetSS)
-            .then(|| self.allocate_isst_shadow_stacks())
-            .transpose()?;
-
-        self.finish_page_table(&mut pgtable);
-
-        Ok((
-            pgtable,
-            context_switch_stack,
-            init_shadow_stack,
-            ExceptionStacks {
-                double_fault,
-                double_fault_shadow,
-            },
-        ))
-    }
-
-    pub(in crate::cpu) fn initialize_percpu_area(&self, cpu_index: usize) -> bool {
-        let initialized = self.percpu_area.initialize(cpu_index);
-        PerCpuArea::load(cpu_index);
-        initialized
-    }
-
-    pub fn handle_pf(&self, vaddr: VirtAddr, write: bool) -> Result<(), SvsmError> {
-        with_pgtable_mut(|pg| self.vm_range.handle_page_fault(pg, vaddr, write))
-    }
-}
-
-pub fn this_cpu() -> &'static PerCpu {
-    // SAFETY: The PerCPU area is always mapped at the same virtual address, so
-    // dereferencing a pointer to that address is safe. The PerCPU area is also
-    // never freed, so using a static lifetime is safe as well.
-    unsafe { &*SVSM_PERCPU_BASE.as_ptr::<PerCpu>() }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct VmsaRegistryEntry {
