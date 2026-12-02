@@ -35,6 +35,10 @@ SECTIONS
 		KEEP(*(.percpu))
 		percpu_end = .;
 	}
+	/* Keep the section within one fixed per-CPU slot. */
+	ASSERT(SIZEOF(.percpu) > 0 && SIZEOF(.percpu) <= 64 * 1024,
+	       "invalid .percpu section size")
+	ASSERT(ALIGNOF(.percpu) <= 4096, ".percpu requires more than page alignment")
 	. = ALIGN(4096);
 	.ro_after_init : {
 		ro_after_init_start = .;

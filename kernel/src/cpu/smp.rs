@@ -73,7 +73,7 @@ fn start_cpu(
     let percpu = PerCpu::alloc()?;
     let pgtable = new_pgtable()?;
     let (pgtable, context_switch_stack, init_shadow_stack, exception_stacks) =
-        percpu.setup(pgtable)?;
+        percpu.setup(pgtable, percpu_shared.cpu_index())?;
 
     let stack_slot = context_switch_stack
         .checked_sub(size_of::<*mut CpuLaunch>())
