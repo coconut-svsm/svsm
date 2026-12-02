@@ -17,3 +17,4 @@ pub use legacy::{
     PerCpuShared, PerCpuVmsas, VmsaRegistryEntry, cpu_idle_loop, current_task, this_cpu,
     try_this_cpu,
 };
+pub(crate) use legacy::{alloc_guest_vmsa, guest_vmsa_ref, update_guest_mappings};

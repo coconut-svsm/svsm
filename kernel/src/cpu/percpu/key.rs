@@ -15,30 +15,33 @@ use core::mem::{MaybeUninit, offset_of};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-#[cfg(target_os = "none")]
 use crate::address::VirtAddr;
-#[cfg(target_os = "none")]
 use crate::cpu::cpuset::MAX_CPUS;
 #[cfg(target_os = "none")]
 use crate::cpu::msr::{MSR_GS_BASE, write_msr};
 use crate::error::SvsmError;
 #[cfg(target_os = "none")]
 use crate::mm::vm::{Mapping, VMFileMappingFlags, VMR, VMalloc};
-#[cfg(target_os = "none")]
 use crate::mm::{
     SIZE_1K, SIZE_1M, STACK_TOTAL_SIZE, SVSM_PERCPU_BASE, SVSM_PERCPU_TEMP_BASE_2M,
     SVSM_XSAVE_AREA_BASE,
 };
+use crate::types::PAGE_SIZE;
 
-#[cfg(target_os = "none")]
 const PERCPU_SECTION_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(64 * SIZE_1M);
-// Keep this stride in sync with the section size limit in svsm.lds.
-#[cfg(target_os = "none")]
 const PERCPU_SECTION_STRIDE: usize = 64 * SIZE_1K;
 
-#[cfg(target_os = "none")]
+// The VMSA and CAA sit at the top of each slot, with an unmapped page
+// above, between, and below the mappings.
+const PERCPU_VMSA_OFFSET: usize = PERCPU_SECTION_STRIDE - 2 * PAGE_SIZE;
+const PERCPU_CAA_OFFSET: usize = PERCPU_SECTION_STRIDE - 4 * PAGE_SIZE;
+
 const _: () = {
+    // Keep this limit in sync with svsm.lds.
+    const PERCPU_TEMPLATE_LIMIT: usize = 32 * SIZE_1K;
     assert!(PERCPU_SECTION_BASE.as_usize() % PERCPU_SECTION_STRIDE == 0);
+    assert!(PERCPU_TEMPLATE_LIMIT % PAGE_SIZE == 0);
+    assert!(PERCPU_TEMPLATE_LIMIT + PAGE_SIZE <= PERCPU_CAA_OFFSET);
     assert!(
         SVSM_XSAVE_AREA_BASE.const_add(STACK_TOTAL_SIZE).as_usize()
             <= PERCPU_SECTION_BASE.as_usize()
@@ -57,10 +60,17 @@ unsafe extern "C" {
     static percpu_end: u8;
 }
 
-#[cfg(target_os = "none")]
 fn percpu_section_base(cpu_index: usize) -> VirtAddr {
     assert!(cpu_index < MAX_CPUS);
     PERCPU_SECTION_BASE + cpu_index * PERCPU_SECTION_STRIDE
+}
+
+pub(super) fn percpu_vmsa_base(cpu_index: usize) -> VirtAddr {
+    percpu_section_base(cpu_index) + PERCPU_VMSA_OFFSET
+}
+
+pub(super) fn percpu_caa_base(cpu_index: usize) -> VirtAddr {
+    percpu_section_base(cpu_index) + PERCPU_CAA_OFFSET
 }
 
 #[cfg(target_os = "none")]
