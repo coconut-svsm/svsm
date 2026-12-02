@@ -161,6 +161,7 @@ impl Dirent64Header {
     }
 }
 
+/// A directory entry, as returned by the user space `readdir()`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, IntoBytes)]
 pub struct DirEnt {

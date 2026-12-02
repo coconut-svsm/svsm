@@ -49,6 +49,7 @@ sys_numbers! {
     Close = 3,
     Lseek = 8,
     Ftruncate = 77,
+    Getdents64 = 217,
     ExitGroup = 231,
     Openat = 257,
     Mkdirat = 258,
@@ -57,7 +58,6 @@ sys_numbers! {
     SvsmCapabilities = NR_SVSM_BASE,
     /// TODO: Migrate these syscalls to Linux counterparts.
     SvsmExec = NR_SVSM_BASE + 1,
-    SvsmReaddir = NR_SVSM_BASE + 7,
 }
 
 #[cfg(test)]

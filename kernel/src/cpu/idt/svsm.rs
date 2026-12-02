@@ -485,7 +485,7 @@ fn handle_system_call(ctxt: &mut X86ExceptionContext) {
         ),
         SysNo::Unlinkat => sys_unlink(ctxt.regs.rdi as i32, ctxt.regs.rsi, ctxt.regs.rdx as u32),
         SysNo::Ftruncate => sys_truncate(ctxt.regs.rdi as u32, ctxt.regs.rsi as i64),
-        SysNo::SvsmReaddir => sys_readdir(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
+        SysNo::Getdents64 => sys_readdir(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx as u32),
         SysNo::Mkdirat => sys_mkdir(ctxt.regs.rdi as i32, ctxt.regs.rsi, ctxt.regs.rdx as u32),
         SysNo::SvsmCapabilities => sys_capabilities(ctxt.regs.rdi as u32),
     }
