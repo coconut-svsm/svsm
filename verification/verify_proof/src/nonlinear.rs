@@ -37,6 +37,7 @@ pub proof fn lemma_modulus_product_divisibility(x: int, m: int, k: int)
         requires
             x == (i * k) * m,
             m != 0,
+            x / m < i * k || x / m == i * k || x / m > i * k,
     ;
 }
 
@@ -64,12 +65,14 @@ pub proof fn lemma_modulus_add_sub_m(x: int, m: int)
         requires
             (i + 1) * m == x + m,
             m != 0,
+            (x + m) / m < i + 1 || (x + m) / m == i + 1 || (x + m) / m > i + 1,
     ;
 
     assert((x - m) % m == 0) by (nonlinear_arith)
         requires
             (i - 1) * m == x - m,
             m != 0,
+            (x - m) / m < i - 1 || (x - m) / m == i - 1 || (x - m) / m > i - 1,
     ;
 
     let j = i / 2;
@@ -82,6 +85,7 @@ pub proof fn lemma_modulus_add_sub_m(x: int, m: int)
             requires
                 j * n == x,
                 n != 0,
+                x / n < j || x / n == j || x / n > j,
         ;
     }
     if x % n != 0 {
@@ -93,6 +97,7 @@ pub proof fn lemma_modulus_add_sub_m(x: int, m: int)
             requires
                 x - m == j * n,
                 n != 0,
+                (x - m) / n < j || (x - m) / n == j || (x - m) / n > j,
         ;
         assert(x >= m || x <= -m) by (nonlinear_arith)
             requires
@@ -115,6 +120,16 @@ proof fn lemma_is_aligned_down_iff(val: int, align: int, ret: int)
     ensures
         align_down_ens(val, align, ret) <==> (ret == val - val % align),
 {
+    use vstd::arithmetic::div_mod::{lemma_mod_bound, lemma_small_mod, lemma_sub_mod_noop_right};
+
+    lemma_mod_bound(val, align);
+    lemma_small_mod(0, align as nat);
+    lemma_sub_mod_noop_right(val, val, align);
+
+    if align_down_ens(val, align, ret) {
+        lemma_sub_mod_noop_right(val, ret, align);
+        lemma_small_mod((val - ret) as nat, align as nat);
+    }
 }
 
 proof fn lemma_mod_bound(val: int, align: int)
@@ -170,6 +185,7 @@ pub proof fn lemma_align_up_properties(val: int, align: int, ret: int)
             requires
                 ret == val + align - val % align,
                 align > 0,
+                ret / align == val / align + 1,
         ;
     }
 }
