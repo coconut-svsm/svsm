@@ -37,13 +37,13 @@ use crate::fs::{Directory, FileHandle, opendir, stdin_open, stdout_open};
 use crate::locking::RWLock;
 use crate::locking::SpinLockIrqSafe;
 use crate::mm::pagetable::{PTEntryFlags, PageTable, new_pgtable};
-use crate::mm::vm::{Mapping, VMFileMappingFlags, VMKernelStack, VMR, VMRMapping};
+use crate::mm::vm::{Mapping, VMFileMappingFlags, VMKernelStack, VMR, VMRMapping, VirtualMapping};
 use crate::mm::{
-    PageBox, SVSM_PERTASK_BASE, SVSM_PERTASK_END, USER_MEM_END, USER_MEM_START,
-    mappings::create_anon_mapping, mappings::create_file_mapping,
+    PageBox, PerCPUPageMappingGuard, SVSM_PERTASK_BASE, SVSM_PERTASK_END, USER_MEM_END,
+    USER_MEM_START, mappings::create_anon_mapping, mappings::create_file_mapping,
 };
 use crate::syscall::{Obj, ObjError, ObjHandle};
-use crate::types::{SVSM_USER_CPL, SVSM_USER_CS, SVSM_USER_DS};
+use crate::types::{PAGE_SIZE, SVSM_USER_CPL, SVSM_USER_CS, SVSM_USER_DS};
 use crate::utils::{MemoryRegion, is_aligned};
 use intrusive_collections::{LinkedList, LinkedListAtomicLink, intrusive_adapter};
 use syscall::{STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO};
@@ -589,9 +589,8 @@ impl Task {
 
         // Call the correct stack creation routine for this task.
         let (stack, raw_bounds, rsp_offset) = match args.start_info {
-            ThreadStartInfo::User(info_ptr) => Self::allocate_utask_stack(cpu, info_ptr, xsa_addr)?,
+            ThreadStartInfo::User(info_ptr) => Self::allocate_utask_stack(info_ptr, xsa_addr)?,
             ThreadStartInfo::Kernel(ref info) => Self::allocate_ktask_stack(
-                cpu,
                 info.entry,
                 info.start_routine,
                 xsa_addr,
@@ -812,7 +811,6 @@ impl Task {
     }
 
     fn allocate_stack_common<T>(
-        cpu: &PerCpu,
         context: &T,
     ) -> Result<(Mapping, MemoryRegion<VirtAddr>, usize), SvsmError>
     where
@@ -821,35 +819,27 @@ impl Task {
         let stack = VMKernelStack::new()?;
         let bounds = stack.bounds(VirtAddr::from(0u64));
 
-        let mapping = Arc::new(stack);
-        let percpu_mapping = cpu.new_mapping(mapping.clone())?;
-
-        // We need to setup a context on the stack that matches the stack layout
-        // defined in switch_context below.
-        let stack_tos = percpu_mapping.virt_addr() + bounds.end().bits();
-
-        // Make space for the task termination handler
+        // Map only the page containing the initial frame.
         let stack_offset = size_of::<T>();
-        let stack_ptr = stack_tos
-            .checked_sub(stack_offset)
-            .unwrap()
-            .as_mut_ptr::<T>();
+        assert!(stack_offset <= PAGE_SIZE);
+        let stack_page = stack
+            .map(stack.top_of_stack() - PAGE_SIZE)
+            .ok_or(SvsmError::Mem)?;
+        {
+            let mapping = PerCPUPageMappingGuard::create_4k(stack_page)?;
+            let frame = mapping.virt_addr() + (PAGE_SIZE - stack_offset);
+            assert!(frame.is_aligned(core::mem::align_of::<T>()));
 
-        // Make sure there is room for T
-        debug_assert!(
-            (percpu_mapping.virt_addr() + bounds.start().bits()) <= VirtAddr::from(stack_ptr)
-        );
+            // SAFETY: The temporary mapping of this stack page is live and
+            // writable, and the frame fits in the page at the required
+            // alignment. The stack has not been published to the new task.
+            unsafe { frame.as_mut_ptr::<T>().write(*context) };
+        }
 
-        // 'Push' the task frame onto the stack
-        //
-        // SAFETY: We ensure that T can be written to valid memory.
-        unsafe { stack_ptr.write(*context) };
-
-        Ok((mapping, bounds, stack_offset))
+        Ok((Arc::new(stack), bounds, stack_offset))
     }
 
     fn allocate_ktask_stack(
-        cpu: &PerCpu,
         entry: usize,
         start_routine: usize,
         xsa_addr: usize,
@@ -870,11 +860,10 @@ impl Task {
             exit_addr: task_exit as *const () as u64,
         };
 
-        Self::allocate_stack_common(cpu, &task_context)
+        Self::allocate_stack_common(&task_context)
     }
 
     fn allocate_utask_stack(
-        cpu: &PerCpu,
         info_ptr: *const UserExecInfo,
         xsa_addr: usize,
     ) -> Result<(Mapping, MemoryRegion<VirtAddr>, usize), SvsmError> {
@@ -897,7 +886,7 @@ impl Task {
             excp_context: X86ExceptionContext::default(),
         };
 
-        Self::allocate_stack_common(cpu, &task_context)
+        Self::allocate_stack_common(&task_context)
     }
 
     fn allocate_xsave_area() -> PageBox<[u8]> {
