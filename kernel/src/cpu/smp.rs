@@ -11,7 +11,7 @@ use crate::address::Address;
 use crate::address::PhysAddr;
 use crate::cpu::cpulaunch::{CpuLaunch, initialize_cpu};
 use crate::cpu::idt::load_static_idt;
-use crate::cpu::percpu::{PERCPU_AREAS, PerCpu, PerCpuShared, this_cpu};
+use crate::cpu::percpu::{PERCPU_AREAS, PerCpu, PerCpuShared, cpu_idle_loop};
 use crate::cpu::shadow_stack::{
     MODE_64BIT, S_CET, SCetFlags, initial_shadow_stack, is_cet_ss_enabled,
 };
@@ -23,7 +23,7 @@ use crate::hyperv;
 use crate::mm::pagetable::new_pgtable;
 use crate::mm::{PerCPUPageMappingGuard, phys_to_virt};
 use crate::platform::{SVSM_PLATFORM, SvsmPlatform};
-use crate::task::schedule_init;
+use crate::task::{KernelThreadStartInfo, schedule_init, setup_idle_task};
 use alloc::boxed::Box;
 use bootdefs::kernel_launch::ApStartContext;
 use core::arch::global_asm;
@@ -229,8 +229,6 @@ extern "C" fn start_ap(launch: *mut CpuLaunch) -> ! {
     // SAFETY: the BSP created this pointer with Box::into_raw() and transfers
     // ownership exactly once through the initial AP stack slot.
     let launch = unsafe { Box::from_raw(launch) };
-    let percpu = launch.percpu();
-
     initialize_cpu(*launch, &**SVSM_PLATFORM).expect("Failed to initialize AP");
     load_static_idt();
 
@@ -239,15 +237,16 @@ extern "C" fn start_ap(launch: *mut CpuLaunch) -> ! {
         enable_shadow_stacks!(ssp_token);
     }
 
-    percpu
-        .setup_idle_task()
+    let cpu = this_cpu_shared();
+    let cpu_index = cpu.cpu_index();
+    setup_idle_task(KernelThreadStartInfo::new(cpu_idle_loop, cpu_index))
         .expect("Failed to allocate idle task for AP");
 
     // Send a life-sign
-    log::info!("CPU {} is online", this_cpu().get_cpu_index());
+    log::info!("CPU {cpu_index} is online");
 
     // Set CPU online so that BSP can proceed
-    this_cpu_shared().set_online();
+    cpu.set_online();
 
     sse_init();
 

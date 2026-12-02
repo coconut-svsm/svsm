@@ -7,7 +7,7 @@
 use super::pagetable::PTEntryFlags;
 use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::IrqGuard;
-use crate::cpu::percpu::this_cpu;
+use crate::cpu::smp::this_cpu_shared;
 use crate::cpu::tlb::flush_tlb_global_percpu_page;
 use crate::error::SvsmError;
 use crate::mm::pagetable::with_pgtable_mut;
@@ -78,7 +78,7 @@ impl PerCPUPageMappingGuard {
                 .position(|slot| !slot.swap(true, Ordering::Relaxed))
         })
         .ok_or(SvsmError::Mem)?;
-        let vaddr = slot_address(this_cpu().get_cpu_index(), page_size, slot);
+        let vaddr = slot_address(this_cpu_shared().cpu_index(), page_size, slot);
         let flags = PTEntryFlags::data();
         let result = with_pgtable_mut(|pg| match page_size {
             PageSize::Regular => pg.map_4k(vaddr, paddr, flags, false),
@@ -287,11 +287,11 @@ mod tests {
         // SAFETY: The replacement guard maps the live zeroed backing page.
         assert_eq!(unsafe { ptr.read() }.unwrap(), 0);
         drop(replacement);
-        let first = slot_address(this_cpu().get_cpu_index(), PageSize::Regular, 0);
+        let first = slot_address(this_cpu_shared().cpu_index(), PageSize::Regular, 0);
         drop(regular);
         drop(huge);
 
-        let cpu = this_cpu().get_cpu_index();
+        let cpu = this_cpu_shared().cpu_index();
         if PERCPU_AREAS.len() > 1 {
             set_affinity((cpu + 1) % PERCPU_AREAS.len());
             let mapping = PerCPUPageMappingGuard::create_4k(original).unwrap();
