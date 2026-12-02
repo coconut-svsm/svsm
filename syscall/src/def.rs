@@ -168,9 +168,6 @@ pub struct DirEnt {
     pub file_name: [u8; F_NAME_SIZE],
     /// Entry type
     pub file_type: FileType,
-    _pad: [u8; 7],
-    /// File size - 0 for directories
-    pub file_size: u64,
 }
 
 impl Default for DirEnt {
@@ -178,8 +175,6 @@ impl Default for DirEnt {
         DirEnt {
             file_name: [b'\0'; F_NAME_SIZE],
             file_type: FileType::File,
-            _pad: [0; 7],
-            file_size: 0,
         }
     }
 }
