@@ -18,8 +18,10 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::address::VirtAddr;
 use crate::cpu::cpuset::MAX_CPUS;
 #[cfg(target_os = "none")]
-use crate::cpu::msr::{MSR_GS_BASE, write_msr};
+use crate::cpu::msr::{MSR_GS_BASE, read_msr, write_msr};
 use crate::error::SvsmError;
+#[cfg(target_os = "none")]
+use crate::mm::TryPtr;
 #[cfg(target_os = "none")]
 use crate::mm::vm::{Mapping, VMFileMappingFlags, VMR, VMalloc};
 use crate::mm::{
@@ -97,12 +99,12 @@ pub(super) fn percpu_gs_base(_cpu_index: usize) -> usize {
 #[repr(C)]
 struct PerCpuHeader {
     self_ptr: *const PerCpuHeader,
+    ready: AtomicBool,
 }
 
 #[cfg(target_os = "none")]
-// SAFETY: The template header is immutable. Copies of the header are only
-// modified while their per-CPU areas are being initialized and before they
-// become visible to their target CPUs.
+// SAFETY: The template header is immutable. Each copy's self pointer is set
+// during CPU setup, and its readiness is published with an atomic store.
 unsafe impl Sync for PerCpuHeader {}
 
 #[cfg(target_os = "none")]
@@ -111,7 +113,43 @@ unsafe impl Sync for PerCpuHeader {}
 #[unsafe(link_section = ".percpu.header")]
 static PERCPU_HEADER: PerCpuHeader = PerCpuHeader {
     self_ptr: ptr::null(),
+    ready: AtomicBool::new(false),
 };
+
+/// Return the current CPU index once its local keys and stack bounds are ready.
+#[cfg(target_os = "none")]
+pub fn try_current_cpu_index() -> Option<usize> {
+    let gs = read_msr(MSR_GS_BASE) as usize;
+    let offset = gs.checked_sub(percpu_gs_base(0))?;
+    let cpu_index = offset / PERCPU_SECTION_STRIDE;
+    if cpu_index >= MAX_CPUS || offset % PERCPU_SECTION_STRIDE != 0 {
+        return None;
+    }
+
+    let addr = percpu_section_base(cpu_index) + offset_of!(PerCpuHeader, ready);
+    // SAFETY: A mapped address belongs to the readiness byte of this CPU's
+    // section. The probe also works before the normal IDT is installed.
+    let ready = unsafe { TryPtr::<u8>::new(addr).read_early() }.ok()?;
+    (ready == 1).then_some(cpu_index)
+}
+
+#[cfg(not(target_os = "none"))]
+pub fn try_current_cpu_index() -> Option<usize> {
+    None
+}
+
+#[cfg(target_os = "none")]
+pub(crate) fn mark_percpu_ready(cpu_index: usize) {
+    let base = percpu_section_base(cpu_index);
+    // SAFETY: The current CPU initialized its own mapped header during setup
+    // and the mapping remains live for the lifetime of the CPU.
+    unsafe { &*base.as_ptr::<PerCpuHeader>() }
+        .ready
+        .store(true, Ordering::Release);
+}
+
+#[cfg(not(target_os = "none"))]
+pub(crate) fn mark_percpu_ready(_cpu_index: usize) {}
 
 /// An allocated copy of the linker-defined per-CPU data section.
 #[derive(Debug)]
@@ -179,6 +217,7 @@ impl PerCpuArea {
             ptr::copy_nonoverlapping(start, base, size);
             base.cast::<PerCpuHeader>().write(PerCpuHeader {
                 self_ptr: base.cast(),
+                ready: AtomicBool::new(false),
             });
         }
 
@@ -582,7 +621,7 @@ mod tests {
 
 #[cfg(all(test, test_in_svsm))]
 mod svsm_tests {
-    use super::percpu_section_base;
+    use super::{percpu_section_base, try_current_cpu_index};
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::cpu::percpu::PERCPU_AREAS;
@@ -612,6 +651,7 @@ mod svsm_tests {
 
         for cpu in 0..cpu_count {
             set_affinity(cpu);
+            assert_eq!(try_current_cpu_index(), Some(cpu));
             with_pgtable(|pgtable| {
                 for index in 0..cpu_count {
                     let mapped = pgtable.phys_addr(percpu_section_base(index)).is_ok();

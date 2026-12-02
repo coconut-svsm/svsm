@@ -43,6 +43,14 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 /// Any safety requirements for accessing raw pointers apply here as well.
 #[inline]
 pub unsafe fn read_u8(v: VirtAddr) -> Result<u8, SvsmError> {
+    // SAFETY: The caller guarantees that the byte may be read.
+    unsafe { read_u8_with_fixup::<false>(v) }
+}
+
+/// # Safety
+/// The caller must guarantee that reading the byte is appropriate if mapped.
+#[inline]
+unsafe fn read_u8_with_fixup<const EARLY: bool>(v: VirtAddr) -> Result<u8, SvsmError> {
     let mut rcx: u64;
     let mut val: u64;
 
@@ -57,9 +65,17 @@ pub unsafe fn read_u8(v: VirtAddr) -> Result<u8, SvsmError> {
              ".quad (1b)",
              ".quad (2b)",
              ".popsection",
+             ".if {early}",
+             ".pushsection \"__early_exception_table\",\"a\"",
+             ".balign 16",
+             ".quad (1b)",
+             ".quad (2b)",
+             ".popsection",
+             ".endif",
                 in(reg) v.bits(),
                 out("rax") val,
                 out("rcx") rcx,
+                early = const EARLY as usize,
                 options(att_syntax, nostack));
     }
 
@@ -429,6 +445,18 @@ impl<T> TryPtr<T> {
     #[inline]
     pub fn offset(&self, count: isize) -> Self {
         TryPtr::from_ptr(self.ptr.wrapping_offset(count))
+    }
+}
+
+#[cfg(target_os = "none")]
+impl TryPtr<u8> {
+    /// Read a byte with fault recovery available under the early or normal IDT.
+    ///
+    /// # Safety
+    /// The caller must verify that the byte may be read if the address is mapped.
+    pub(crate) unsafe fn read_early(&self) -> Result<u8, SvsmError> {
+        // SAFETY: The caller guarantees that the byte may be read.
+        unsafe { read_u8_with_fixup::<true>(VirtAddr::from(self.ptr)) }
     }
 }
 
