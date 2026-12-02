@@ -377,7 +377,7 @@ unsafe fn svsm_start(
     let bsp_percpu = PerCpu::alloc().expect("Failed to allocate BSP per-cpu data");
 
     let (init_pgtable, context_switch_stack, init_shadow_stack, exception_stacks) = bsp_percpu
-        .setup(init_pgtable)
+        .setup(init_pgtable, percpu_shared.cpu_index())
         .expect("Failed to setup BSP per-cpu area");
     // SAFETY: the stack addresses were initialized during kernel entry and
     // are known to be correct at this point.

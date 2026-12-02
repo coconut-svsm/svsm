@@ -18,14 +18,68 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 #[cfg(target_os = "none")]
 use crate::address::VirtAddr;
 #[cfg(target_os = "none")]
+use crate::cpu::cpuset::MAX_CPUS;
+#[cfg(target_os = "none")]
 use crate::cpu::msr::{MSR_GS_BASE, write_msr};
 use crate::error::SvsmError;
 #[cfg(target_os = "none")]
-use crate::mm::vm::{Mapping, VMFileMappingFlags, VMalloc};
+use crate::mm::vm::{Mapping, VMFileMappingFlags, VMR, VMalloc};
 #[cfg(target_os = "none")]
-use crate::utils::immut_after_init::ImmutAfterInitCell;
+use crate::mm::{
+    SIZE_1K, SIZE_1M, STACK_TOTAL_SIZE, SVSM_PERCPU_BASE, SVSM_PERCPU_TEMP_BASE_2M,
+    SVSM_XSAVE_AREA_BASE,
+};
 
-use super::PerCpu;
+#[cfg(target_os = "none")]
+const PERCPU_SECTION_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(64 * SIZE_1M);
+// Keep this stride in sync with the section size limit in svsm.lds.
+#[cfg(target_os = "none")]
+const PERCPU_SECTION_STRIDE: usize = 64 * SIZE_1K;
+
+#[cfg(target_os = "none")]
+const _: () = {
+    assert!(PERCPU_SECTION_BASE.as_usize() % PERCPU_SECTION_STRIDE == 0);
+    assert!(
+        SVSM_XSAVE_AREA_BASE.const_add(STACK_TOTAL_SIZE).as_usize()
+            <= PERCPU_SECTION_BASE.as_usize()
+    );
+    assert!(
+        PERCPU_SECTION_BASE
+            .const_add(MAX_CPUS * PERCPU_SECTION_STRIDE)
+            .as_usize()
+            <= SVSM_PERCPU_TEMP_BASE_2M.as_usize()
+    );
+};
+
+#[cfg(target_os = "none")]
+unsafe extern "C" {
+    static percpu_start: u8;
+    static percpu_end: u8;
+}
+
+#[cfg(target_os = "none")]
+fn percpu_section_base(cpu_index: usize) -> VirtAddr {
+    assert!(cpu_index < MAX_CPUS);
+    PERCPU_SECTION_BASE + cpu_index * PERCPU_SECTION_STRIDE
+}
+
+#[cfg(target_os = "none")]
+fn percpu_section_size() -> usize {
+    ptr::addr_of!(percpu_end) as usize - ptr::addr_of!(percpu_start) as usize
+}
+
+/// Return the relocation delta installed in GS.base on the target CPU.
+#[cfg(target_os = "none")]
+pub(super) fn percpu_gs_base(cpu_index: usize) -> usize {
+    percpu_section_base(cpu_index)
+        .as_usize()
+        .wrapping_sub(ptr::addr_of!(percpu_start) as usize)
+}
+
+#[cfg(not(target_os = "none"))]
+pub(super) fn percpu_gs_base(_cpu_index: usize) -> usize {
+    0
+}
 
 /// Header at the beginning of every per-CPU data area.
 #[cfg(target_os = "none")]
@@ -48,8 +102,6 @@ static PERCPU_HEADER: PerCpuHeader = PerCpuHeader { gs_base: 0 };
 pub(super) struct PerCpuArea {
     #[cfg(target_os = "none")]
     mapping: Mapping,
-    #[cfg(target_os = "none")]
-    base: ImmutAfterInitCell<VirtAddr>,
     initialized: AtomicBool,
 }
 
@@ -57,22 +109,11 @@ impl PerCpuArea {
     /// Allocate and initialize a new per-CPU data area.
     #[cfg(target_os = "none")]
     pub(super) fn new() -> Result<Self, SvsmError> {
-        unsafe extern "C" {
-            static percpu_start: u8;
-            static percpu_end: u8;
-        }
-
-        let start = ptr::addr_of!(percpu_start);
-        let end = ptr::addr_of!(percpu_end);
-        let size = (end as usize)
-            .checked_sub(start as usize)
-            .expect("invalid .percpu section bounds");
-        assert_ne!(size, 0, "empty .percpu section");
+        let size = percpu_section_size();
         let mapping =
             VMalloc::new_mapping(size, VMFileMappingFlags::Read | VMFileMappingFlags::Write)?;
         Ok(Self {
             mapping,
-            base: ImmutAfterInitCell::uninit(),
             initialized: AtomicBool::new(false),
         })
     }
@@ -87,33 +128,31 @@ impl PerCpuArea {
 
     /// Insert this area's backing storage into its per-CPU virtual range.
     #[cfg(target_os = "none")]
-    pub(super) fn map(&self, percpu: &PerCpu) -> Result<(), SvsmError> {
-        self.base
-            .try_init_from_fn(|| Ok(percpu.new_mapping(self.mapping.clone())?.leak()))?;
+    pub(super) fn map(&self, vm_range: &VMR, cpu_index: usize) -> Result<(), SvsmError> {
+        vm_range.insert_at(percpu_section_base(cpu_index), self.mapping.clone())?;
         Ok(())
     }
 
     /// Host-side tests do not allocate a separate per-CPU mapping.
     #[cfg(not(target_os = "none"))]
-    pub(super) fn map(&self, _percpu: &PerCpu) -> Result<(), SvsmError> {
+    pub(super) fn map(
+        &self,
+        _vm_range: &crate::mm::vm::VMR,
+        _cpu_index: usize,
+    ) -> Result<(), SvsmError> {
         Ok(())
     }
 
     /// Copy the linker template into the mapped area on its target CPU.
     #[cfg(target_os = "none")]
-    pub(super) fn initialize(&self) -> bool {
+    pub(super) fn initialize(&self, cpu_index: usize) -> bool {
         if self.initialized.swap(true, Ordering::Acquire) {
             return false;
         }
 
-        unsafe extern "C" {
-            static percpu_start: u8;
-            static percpu_end: u8;
-        }
-
         let start = ptr::addr_of!(percpu_start);
-        let size = ptr::addr_of!(percpu_end) as usize - start as usize;
-        let base = self.base.as_mut_ptr::<u8>();
+        let size = percpu_section_size();
+        let base = percpu_section_base(cpu_index).as_mut_ptr::<u8>();
 
         // SAFETY: `map()` established a writable mapping of at least `size`
         // bytes in the active target CPU's page table. The linker symbols
@@ -123,7 +162,7 @@ impl PerCpuArea {
         unsafe {
             ptr::copy_nonoverlapping(start, base, size);
             base.cast::<PerCpuHeader>().write(PerCpuHeader {
-                gs_base: self.gs_base(),
+                gs_base: percpu_gs_base(cpu_index),
             });
         }
 
@@ -132,48 +171,25 @@ impl PerCpuArea {
 
     /// Host-side tests use the linker template directly.
     #[cfg(not(target_os = "none"))]
-    pub(super) fn initialize(&self) -> bool {
+    pub(super) fn initialize(&self, _cpu_index: usize) -> bool {
         !self.initialized.swap(true, Ordering::Acquire)
-    }
-
-    /// Return the absolute base address of this area's mapping.
-    #[cfg(target_os = "none")]
-    pub(super) fn base(&self) -> usize {
-        self.base.as_usize()
-    }
-
-    /// Return the relocation delta installed in `%GS.base` for this area.
-    #[cfg(target_os = "none")]
-    pub(super) fn gs_base(&self) -> usize {
-        unsafe extern "C" {
-            static percpu_start: u8;
-        }
-
-        self.base()
-            .wrapping_sub(ptr::addr_of!(percpu_start) as usize)
-    }
-
-    /// Return the unused host-side `%GS.base` value.
-    #[cfg(not(target_os = "none"))]
-    pub(super) fn gs_base(&self) -> usize {
-        0
     }
 
     /// Make this the active per-CPU data area on the current CPU.
     #[cfg(target_os = "none")]
-    pub(super) fn load(&self) {
+    pub(super) fn load(cpu_index: usize) {
         // SAFETY: The relocation delta makes a GS-relative reference to a
         // symbol in the linker template resolve to the corresponding address
         // in this CPU's mapped copy. The area remains allocated for the CPU's
         // lifetime.
         unsafe {
-            write_msr(MSR_GS_BASE, self.gs_base() as u64);
+            write_msr(MSR_GS_BASE, percpu_gs_base(cpu_index) as u64);
         }
     }
 
     /// Host tests use the linker template directly and need no `%GS` setup.
     #[cfg(not(target_os = "none"))]
-    pub(super) fn load(&self) {}
+    pub(super) fn load(_cpu_index: usize) {}
 }
 
 /// Storage backing a [`PerCpuKey`].
@@ -234,10 +250,11 @@ impl<T> PerCpuStorage<T> {
 /// accessed through [`with`](Self::with), which prevents a CPU-local reference
 /// from escaping the closure.
 ///
-/// The type implements semantics similar to [`ImmutAfterInitCell`] but is kept
-/// separate for the following reasons:
+/// A `PerCpuKey` has semantics similar to
+/// [`ImmutAfterInitCell`](crate::utils::immut_after_init::ImmutAfterInitCell)
+/// and differs in two ways:
 ///
-/// - [`ImmutAfterInitCell`] must be thread-safe, thus requires its types to be
+/// - `ImmutAfterInitCell` must be thread-safe, thus requires its types to be
 ///   `Send + Sync`. A `PerCpuKey` does not need these constraints on its type.
 /// - `PerCpuKey` must support static compile-time initialization and does not
 ///   need a `Drop` implementation.
@@ -272,13 +289,13 @@ impl<T: 'static> PerCpuKey<T> {
 
     /// Return the address of this key's value in a specific per-CPU area.
     #[cfg(target_os = "none")]
-    pub(crate) fn ptr_for(&'static self, percpu: &PerCpu) -> *const T {
-        self.storage_ptr(percpu.percpu_area.gs_base()).cast::<T>()
+    pub(crate) fn ptr_for(&'static self, cpu_index: usize) -> *const T {
+        self.storage_ptr(percpu_gs_base(cpu_index)).cast::<T>()
     }
 
     /// Return the address of this key's value in the host-side template.
     #[cfg(not(target_os = "none"))]
-    pub(crate) fn ptr_for(&'static self, _percpu: &PerCpu) -> *const T {
+    pub(crate) fn ptr_for(&'static self, _cpu_index: usize) -> *const T {
         self.template.value.get().cast::<T>()
     }
 
@@ -561,10 +578,12 @@ mod tests {
 
 #[cfg(all(test, test_in_svsm))]
 mod svsm_tests {
+    use super::percpu_section_base;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::cpu::percpu::PERCPU_AREAS;
     use crate::cpu::smp::this_cpu_shared;
+    use crate::mm::pagetable::with_pgtable;
     use crate::task::set_affinity;
 
     percpu! {
@@ -589,6 +608,12 @@ mod svsm_tests {
 
         for cpu in 0..cpu_count {
             set_affinity(cpu);
+            with_pgtable(|pgtable| {
+                for index in 0..cpu_count {
+                    let mapped = pgtable.phys_addr(percpu_section_base(index)).is_ok();
+                    assert_eq!(mapped, index == cpu);
+                }
+            });
             CPU_LOCAL_VALUE.with(|value| {
                 assert_eq!(value.load(Ordering::Relaxed), 0);
                 value.store(cpu + 1, Ordering::Relaxed);
