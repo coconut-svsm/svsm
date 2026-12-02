@@ -5,7 +5,7 @@
 // Author: Peter Fang <peter.fang@intel.com>
 
 use crate::cpu::msr::{read_msr, write_msr};
-use crate::cpu::percpu::this_cpu;
+use crate::cpu::smp::this_cpu_shared;
 use crate::cpu::x86::apic::{
     APIC_OFFSET_ICR, APIC_OFFSET_ID, APIC_OFFSET_SELF_IPI, APIC_OFFSET_SPIV,
 };
@@ -34,7 +34,7 @@ impl TdxApicAccessor {
                     IcrDestFmt::Dest => {
                         if icr.message_type() == IcrMessageType::Fixed
                             && !icr.destination_mode()
-                            && icr.destination() == this_cpu().get_apic_id()
+                            && icr.destination() == this_cpu_shared().apic_id()
                         {
                             Some(icr.vector() as u64)
                         } else {

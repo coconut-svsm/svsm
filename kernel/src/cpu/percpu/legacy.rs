@@ -45,14 +45,12 @@ use crate::platform::SvsmPlatform;
 use crate::requests::SvsmCaa;
 use crate::sev::utils::RMPFlags;
 use crate::sev::vmsa::VmsaPage;
-use crate::task::KernelThreadStartInfo;
 use crate::task::RunQueue;
-use crate::task::Task;
 use crate::task::TaskPointer;
 use crate::task::schedule;
 use crate::task::scheduler_idle;
 use crate::task::wake_and_schedule_task;
-use crate::task::{init_context_switch_stack, init_current_stack, set_current_stack};
+use crate::task::{init_context_switch_stack, init_current_stack};
 use crate::types::{PAGE_SIZE, SVSM_TR_ATTRIBUTES, SVSM_TSS};
 use crate::utils::MemoryRegion;
 use alloc::boxed::Box;
@@ -615,23 +613,6 @@ impl PerCpu {
         Ok(())
     }
 
-    fn setup_idle_task_internal(&self, start_info: KernelThreadStartInfo) -> Result<(), SvsmError> {
-        let idle_task = Task::create(start_info, Arc::from("idle"))?;
-        self.runqueue_mut().set_idle_task(idle_task);
-        Ok(())
-    }
-
-    pub fn setup_idle_task(&self) -> Result<(), SvsmError> {
-        self.setup_idle_task_internal(KernelThreadStartInfo::new(
-            cpu_idle_loop,
-            self.shared().cpu_index,
-        ))
-    }
-
-    pub fn setup_bsp_idle_task(&self, start_info: KernelThreadStartInfo) -> Result<(), SvsmError> {
-        self.setup_idle_task_internal(start_info)
-    }
-
     pub fn load(&'static self) {
         // SAFETY: along with the page table we are also uploading the right
         // TSS and ISST to ensure a memory safe execution state
@@ -792,25 +773,6 @@ impl PerCpu {
 
     pub fn handle_pf(&self, vaddr: VirtAddr, write: bool) -> Result<(), SvsmError> {
         with_pgtable_mut(|pg| self.vm_range.handle_page_fault(pg, vaddr, write))
-    }
-
-    pub fn schedule_init(&self) -> TaskPointer {
-        crate::cpu::irq_state::with_irq_state(|irq_state| irq_state.set_restore_state(true));
-        let task = self.runqueue_mut().schedule_init();
-        set_current_stack(task.stack_bounds());
-        task
-    }
-
-    pub fn schedule_prepare(&self, reschedule: bool) -> Option<(TaskPointer, TaskPointer)> {
-        self.runqueue_mut().schedule_prepare(reschedule)
-    }
-
-    pub fn runqueue(&self) -> ReadLockGuardIrqSafe<'_, RunQueue> {
-        self.shared().runqueue()
-    }
-
-    pub fn runqueue_mut(&self) -> WriteLockGuardIrqSafe<'_, RunQueue> {
-        self.shared().runqueue_mut()
     }
 }
 
@@ -979,11 +941,11 @@ impl PerCpuVmsas {
 }
 
 pub fn current_task() -> TaskPointer {
-    this_cpu().runqueue().current_task()
+    this_cpu_shared().runqueue().current_task()
 }
 
 pub fn cpu_idle_loop(cpu_index: usize) {
-    debug_assert_eq!(cpu_index, this_cpu().get_cpu_index());
+    debug_assert_eq!(cpu_index, this_cpu_shared().cpu_index());
 
     loop {
         // Go idle
@@ -992,7 +954,7 @@ pub fn cpu_idle_loop(cpu_index: usize) {
         // If idle was explicitly requested by another task, then schedule that
         // task to execute again in case it wants to perform processing as a
         // result of the wake from idle.
-        let maybe_task = this_cpu().runqueue_mut().wake_from_idle();
+        let maybe_task = this_cpu_shared().runqueue_mut().wake_from_idle();
         if let Some(task) = maybe_task {
             wake_and_schedule_task(task);
         }
