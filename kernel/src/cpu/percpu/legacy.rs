@@ -616,7 +616,7 @@ impl PerCpu {
     }
 
     fn setup_idle_task_internal(&self, start_info: KernelThreadStartInfo) -> Result<(), SvsmError> {
-        let idle_task = Task::create(self, start_info, Arc::from("idle"))?;
+        let idle_task = Task::create(start_info, Arc::from("idle"))?;
         self.runqueue_mut().set_idle_task(idle_task);
         Ok(())
     }
@@ -788,15 +788,6 @@ impl PerCpu {
     /// On error, an ['SvsmError'].
     pub fn new_mapping(&self, mapping: Mapping) -> Result<VMRMapping<&VMR>, SvsmError> {
         VMRMapping::new(&self.vm_range, mapping)
-    }
-
-    /// Add the PerCpu virtual range into the provided pagetable
-    ///
-    /// # Arguments
-    ///
-    /// * `pt` - The page table to populate the the PerCpu range into
-    pub fn populate_page_table(&self, pt: &mut PageTable) {
-        self.vm_range.populate(pt);
     }
 
     pub fn handle_pf(&self, vaddr: VirtAddr, write: bool) -> Result<(), SvsmError> {

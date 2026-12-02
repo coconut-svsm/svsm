@@ -26,8 +26,9 @@ use crate::cpu::idt::svsm::{default_return, thread_entry_asm};
 use crate::cpu::irq_state::EFLAGS_IF;
 use crate::cpu::irqs_enable;
 use crate::cpu::irqs_enabled;
-use crate::cpu::percpu::{PerCpu, current_task};
+use crate::cpu::percpu::current_task;
 use crate::cpu::shadow_stack::init_shadow_stack;
+use crate::cpu::smp::this_cpu_shared;
 use crate::cpu::sse::sse_restore_context;
 use crate::cpu::sse::xsave_area_size;
 use crate::cpu::tlb::flush_tlb_pcid_sync;
@@ -36,7 +37,7 @@ use crate::error::SvsmError;
 use crate::fs::{Directory, FileHandle, opendir, stdin_open, stdout_open};
 use crate::locking::RWLock;
 use crate::locking::SpinLockIrqSafe;
-use crate::mm::pagetable::{PTEntryFlags, PageTable, new_pgtable};
+use crate::mm::pagetable::{PTEntryFlags, PageTable, new_pgtable, populate_percpu_mappings};
 use crate::mm::vm::{Mapping, VMFileMappingFlags, VMKernelStack, VMR, VMRMapping, VirtualMapping};
 use crate::mm::{
     PageBox, PerCPUPageMappingGuard, SVSM_PERTASK_BASE, SVSM_PERTASK_END, USER_MEM_END,
@@ -495,10 +496,10 @@ struct CreateTaskArguments {
 }
 
 impl Task {
-    fn create_common(cpu: &PerCpu, args: CreateTaskArguments) -> Result<TaskPointer, SvsmError> {
+    fn create_common(args: CreateTaskArguments) -> Result<TaskPointer, SvsmError> {
         let mut pgtable = new_pgtable()?;
 
-        cpu.populate_page_table(&mut pgtable);
+        populate_percpu_mappings(&mut pgtable);
 
         let (task_mm, objtree) = {
             if let Some(ref parent_thread) = args.thread_of {
@@ -622,7 +623,7 @@ impl Task {
             mm: task_mm,
             pcid,
             page_table: RWLock::new(pgtable),
-            sched_state: TaskSchedState::new(cpu.get_cpu_index()),
+            sched_state: TaskSchedState::new(this_cpu_shared().cpu_index()),
             name: args.name,
             id: TASK_ID_ALLOCATOR.next_id(),
             rootdir: args.rootdir,
@@ -642,7 +643,6 @@ impl Task {
     }
 
     pub fn create(
-        cpu: &PerCpu,
         start_info: KernelThreadStartInfo,
         name: Arc<str>,
     ) -> Result<TaskPointer, SvsmError> {
@@ -653,11 +653,10 @@ impl Task {
             rootdir: opendir("/")?,
             thread_of: None,
         };
-        Self::create_common(cpu, create_args)
+        Self::create_common(create_args)
     }
 
     pub fn create_user(
-        cpu: &PerCpu,
         info: Box<UserExecInfo>,
         root: Arc<dyn Directory>,
         name: Arc<str>,
@@ -679,7 +678,7 @@ impl Task {
             rootdir: root,
             thread_of: None,
         };
-        Self::create_common(cpu, create_args).inspect_err(|_| {
+        Self::create_common(create_args).inspect_err(|_| {
             // In error case, make sure info gets freed
             // SAFETY: info_ptr was created above from a Box and not
             // dropped in the create_common call-path.
@@ -691,7 +690,6 @@ impl Task {
     ///
     /// # Arguments
     ///
-    /// * `cpu` - Reference to the `[PerCpu]` structure of the local CPU.
     /// * `entry` - Pointer the function to run in the thread.
     /// * `start_parameter` - `usize` to pass as parameter when calling `entry`.
     /// * `name` - User-visible name of the thread.
@@ -702,7 +700,6 @@ impl Task {
     ///
     /// `Some(TaskPointer)` with the new thread on success, `Err(SvsmError)` on failure.
     pub fn create_thread(
-        cpu: &PerCpu,
         start_info: KernelThreadStartInfo,
         name: Arc<str>,
         thread: TaskPointer,
@@ -714,7 +711,7 @@ impl Task {
             rootdir: opendir("/")?,
             thread_of: Some(thread),
         };
-        Self::create_common(cpu, create_args)
+        Self::create_common(create_args)
     }
 
     pub fn stack_bounds(&self) -> MemoryRegion<VirtAddr> {
