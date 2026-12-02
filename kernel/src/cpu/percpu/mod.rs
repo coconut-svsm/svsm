@@ -11,8 +11,8 @@ mod legacy;
 #[doc(hidden)]
 pub use key::PerCpuStorage;
 pub(crate) use key::mark_percpu_ready;
+pub(super) use key::percpu_gs_base;
 pub use key::{PerCpuKey, try_current_cpu_index};
-pub use legacy::ExceptionStacks;
 pub use legacy::{
     GuestVmsaRef, PERCPU_AREAS, PERCPU_SHARED_INDEX_OFFSET, PERCPU_VMSAS, PerCpu, PerCpuAreas,
     PerCpuShared, PerCpuVmsas, VmsaRegistryEntry, cpu_idle_loop, current_task, this_cpu,
