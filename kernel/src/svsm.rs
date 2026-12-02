@@ -23,7 +23,7 @@ use svsm::cpu::features::{Feature, cpu_has_feat};
 use svsm::cpu::gdt::GLOBAL_GDT;
 use svsm::cpu::idt::svsm::{early_idt_init, idt_init};
 use svsm::cpu::idt::{EARLY_IDT_ENTRIES, IDT, IdtEntry};
-use svsm::cpu::percpu::{PERCPU_AREAS, PerCpu, cpu_idle_loop, try_current_cpu_index};
+use svsm::cpu::percpu::{PERCPU_AREAS, cpu_idle_loop, try_current_cpu_index};
 use svsm::cpu::shadow_stack::initial_shadow_stack;
 use svsm::cpu::shadow_stack::{
     MODE_64BIT, S_CET, SCetFlags, set_cet_ss_enabled, shadow_stack_info,
@@ -374,28 +374,19 @@ unsafe fn svsm_start(
     // SAFETY: this is the first CPU, so there can be no other dependencies
     // on multi-threaded access to the per-cpu areas.
     let percpu_shared = unsafe { PERCPU_AREAS.create_new(0) };
-    let bsp_percpu = PerCpu::alloc().expect("Failed to allocate BSP per-cpu data");
-
-    let (init_pgtable, context_switch_stack, init_shadow_stack, exception_stacks) = bsp_percpu
-        .setup(init_pgtable, percpu_shared.cpu_index())
-        .expect("Failed to setup BSP per-cpu area");
     // SAFETY: the stack addresses were initialized during kernel entry and
     // are known to be correct at this point.
     let stack = unsafe {
         MemoryRegion::from_addresses(VirtAddr::from(bsp_stack), VirtAddr::from(bsp_stack_end))
     };
-    initialize_cpu(
-        CpuLaunch::new(
-            bsp_percpu,
-            percpu_shared,
-            init_pgtable,
-            context_switch_stack,
-            init_shadow_stack,
-            exception_stacks,
-            stack,
-        ),
-        platform,
-    )
+    // SAFETY: The BSP is running on the bootloader's root, which
+    // new_bsp populates with this CPU's fixed mappings.
+    unsafe {
+        initialize_cpu(
+            CpuLaunch::new_bsp(percpu_shared, init_pgtable, stack),
+            platform,
+        )
+    }
     .expect("Failed to initialize boot CPU");
 
     // SAFETY: the boot loader is trusted to allocate an appropriate virtual
