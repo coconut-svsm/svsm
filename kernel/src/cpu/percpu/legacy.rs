@@ -16,11 +16,13 @@ use super::super::shadow_stack::{init_initial_shadow_stack, init_shadow_stack, i
 use super::super::smp::{init_percpu_shared, this_cpu_shared};
 use super::super::tss::{double_fault_stack, init_double_fault_stack, setup_tss, tss_address};
 use crate::address::{Address, PhysAddr, VirtAddr};
+use crate::cpu::IrqGuard;
 use crate::cpu::ShadowStackInit;
 use crate::cpu::apic::init_apic_emulation;
 use crate::cpu::control_regs::{read_cr0, read_cr4};
 use crate::cpu::cpuset::MAX_CPUS;
 use crate::cpu::efer::{disable_syscall_insn, read_efer};
+use crate::cpu::tlb::flush_tlb_global_percpu_page;
 use crate::cpu::tss::TSS_LIMIT;
 use crate::cpu::vmsa::{init_guest_vmsa, reset_ip};
 use crate::cpu::vmsa::{svsm_code_segment, svsm_data_segment, svsm_gdt_segment, svsm_idt_segment};
@@ -36,10 +38,9 @@ use crate::mm::pagetable::{
 use crate::mm::vm::{VMKernelStack, VMPhysMem, VMR, VMReserved};
 use crate::mm::{
     PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK, SVSM_CONTEXT_SWITCH_STACK, SVSM_PERCPU_BASE,
-    SVSM_PERCPU_CAA_BASE, SVSM_PERCPU_END, SVSM_PERCPU_TEMP_BASE_2M, SVSM_PERCPU_TEMP_BASE_4K,
-    SVSM_PERCPU_TEMP_SIZE_2M, SVSM_PERCPU_TEMP_SIZE_4K, SVSM_PERCPU_VMSA_BASE,
-    SVSM_SHADOW_STACK_ISST_DF_BASE, SVSM_SHADOW_STACKS_INIT_TASK, SVSM_STACK_IST_DF_BASE,
-    virt_to_phys,
+    SVSM_PERCPU_END, SVSM_PERCPU_TEMP_BASE_2M, SVSM_PERCPU_TEMP_BASE_4K, SVSM_PERCPU_TEMP_SIZE_2M,
+    SVSM_PERCPU_TEMP_SIZE_4K, SVSM_SHADOW_STACK_ISST_DF_BASE, SVSM_SHADOW_STACKS_INIT_TASK,
+    SVSM_STACK_IST_DF_BASE, virt_to_phys,
 };
 use crate::platform::SvsmPlatform;
 use crate::requests::SvsmCaa;
@@ -51,7 +52,7 @@ use crate::task::schedule;
 use crate::task::scheduler_idle;
 use crate::task::wake_and_schedule_task;
 use crate::task::{init_context_switch_stack, init_current_stack};
-use crate::types::{PAGE_SIZE, SVSM_TR_ATTRIBUTES, SVSM_TSS};
+use crate::types::{PAGE_SIZE, PageSize, SVSM_TR_ATTRIBUTES, SVSM_TSS};
 use crate::utils::MemoryRegion;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -67,7 +68,7 @@ use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering;
 use cpuarch::vmsa::VMSA;
 
-use super::key::{PerCpuArea, percpu_gs_base};
+use super::key::{PerCpuArea, percpu_caa_base, percpu_gs_base, percpu_vmsa_base};
 
 // PERCPU areas virtual addresses into shared memory
 pub static PERCPU_AREAS: PerCpuAreas = PerCpuAreas::new();
@@ -224,19 +225,17 @@ impl GuestVmsaRef {
 
     pub fn vmsa(&mut self) -> &mut VMSA {
         assert!(self.vmsa.is_some());
-        // SAFETY: this function takes &mut self, so only one mutable
-        // reference to the underlying VMSA can exist.
-        unsafe { SVSM_PERCPU_VMSA_BASE.as_mut_ptr::<VMSA>().as_mut().unwrap() }
+        let vaddr = percpu_vmsa_base(this_cpu_shared().cpu_index());
+        // SAFETY: The installed VMSA mapping is in the current CPU's slot,
+        // and the mutable borrow of the locked state ensures exclusive access.
+        unsafe { &mut *vaddr.as_mut_ptr::<VMSA>() }
     }
 
     pub fn caa(&self) -> Option<NonNull<SvsmCaa>> {
         let caa_phys = self.caa_phys()?;
         let offset = caa_phys.page_offset();
-        let ptr = (SVSM_PERCPU_CAA_BASE + offset).as_mut_ptr();
-        // SAFETY: `SVSM_PERCPU_CAA_BASE` is defined at compile time to
-        // page-aligned and non-zero. Adding a page offset to a page-aligned
-        // address can never overflow.
-        unsafe { Some(NonNull::new_unchecked(ptr)) }
+        let vaddr = percpu_caa_base(this_cpu_shared().cpu_index()) + offset;
+        NonNull::new(vaddr.as_mut_ptr())
     }
 }
 
@@ -356,6 +355,142 @@ impl PerCpuShared {
     pub fn runqueue_mut(&self) -> WriteLockGuardIrqSafe<'_, RunQueue> {
         self.runqueue.lock_write()
     }
+}
+
+pub(crate) fn guest_vmsa_ref() -> LockGuard<'static, GuestVmsaRef> {
+    this_cpu_shared().guest_vmsa.lock()
+}
+
+pub(crate) fn alloc_guest_vmsa() -> Result<PhysAddr, SvsmError> {
+    let use_alternate_injection = init_apic_emulation()?;
+    let mut vmsa = VmsaPage::new(RMPFlags::GUEST_VMPL)?;
+    let paddr = vmsa.paddr();
+
+    init_guest_vmsa(&mut vmsa, reset_ip(), use_alternate_injection);
+    this_cpu_shared().update_guest_vmsa(paddr);
+    let _ = VmsaPage::leak(vmsa);
+
+    Ok(paddr)
+}
+
+fn clear_guest_mapping_slots(pgtable: &mut PageTable, slots: [VirtAddr; 2]) {
+    for vaddr in slots {
+        if pgtable.phys_addr(vaddr).is_ok() {
+            pgtable.unmap_4k(vaddr);
+            flush_tlb_global_percpu_page(vaddr, PageSize::Regular);
+        }
+    }
+}
+
+pub(crate) fn update_guest_mappings() -> Result<(), SvsmError> {
+    // The active root and all task roots on this CPU share these PTEs.
+    // Serialize page-table edits with local interrupt handlers.
+    let _irq = IrqGuard::new();
+    let cpu = this_cpu_shared();
+    let mut locked = cpu.guest_vmsa.lock();
+    let vmsa = locked.vmsa_phys();
+    if locked.needs_update() {
+        let caa = locked.caa_phys().map(|paddr| paddr.page_align());
+        let slots = [
+            percpu_vmsa_base(cpu.cpu_index()),
+            percpu_caa_base(cpu.cpu_index()),
+        ];
+        with_pgtable_mut(|pgtable| {
+            clear_guest_mapping_slots(pgtable, slots);
+            for (vaddr, paddr) in slots.into_iter().zip([vmsa, caa]) {
+                if let Some(paddr) = paddr
+                    && let Err(err) = pgtable.map_4k(vaddr, paddr, PTEntryFlags::data(), false)
+                {
+                    clear_guest_mapping_slots(pgtable, slots);
+                    return Err(err);
+                }
+            }
+            Ok(())
+        })?;
+        locked.set_updated();
+    }
+
+    vmsa.map(|_| ()).ok_or(SvsmError::MissingVMSA)
+}
+
+#[cfg(all(test, test_in_svsm))]
+#[test]
+fn guest_mapping_slots_remap_and_clear() {
+    use crate::mm::pagetable::with_pgtable;
+    use crate::platform::SVSM_PLATFORM;
+    use crate::task::set_affinity;
+    use bootdefs::platform::SvsmPlatformType;
+    use core::ptr;
+
+    if SVSM_PLATFORM.platform_type() != SvsmPlatformType::Native {
+        return;
+    }
+
+    let first = PageBox::<[u8; PAGE_SIZE]>::try_new_zeroed().unwrap();
+    let second = PageBox::<[u8; PAGE_SIZE]>::try_new_zeroed().unwrap();
+    let first_phys = virt_to_phys(first.vaddr());
+    let second_phys = virt_to_phys(second.vaddr());
+
+    let original_cpu = this_cpu_shared().cpu_index();
+    let cpu_count = PERCPU_AREAS.len();
+    for cpu_index in 0..cpu_count {
+        set_affinity(cpu_index);
+        let cpu = this_cpu_shared();
+        let vmsa_addr = percpu_vmsa_base(cpu_index);
+        let caa_addr = percpu_caa_base(cpu_index);
+
+        cpu.update_guest_vmsa_caa(first_phys, second_phys + 64);
+        update_guest_mappings().unwrap();
+        with_pgtable(|pgtable| {
+            assert_eq!(pgtable.phys_addr(vmsa_addr).unwrap(), first_phys);
+            assert_eq!(pgtable.phys_addr(caa_addr).unwrap(), second_phys);
+            for guard in [
+                vmsa_addr + PAGE_SIZE,
+                vmsa_addr - PAGE_SIZE,
+                caa_addr - PAGE_SIZE,
+            ] {
+                assert!(pgtable.phys_addr(guard).is_err());
+            }
+            if cpu_count > 1 {
+                let other_cpu = (cpu_index + 1) % cpu_count;
+                assert!(pgtable.phys_addr(percpu_vmsa_base(other_cpu)).is_err());
+                assert!(pgtable.phys_addr(percpu_caa_base(other_cpu)).is_err());
+            }
+        });
+        {
+            let mut mappings = guest_vmsa_ref();
+            assert_eq!(VirtAddr::from(ptr::from_mut(mappings.vmsa())), vmsa_addr);
+            assert_eq!(
+                VirtAddr::from(mappings.caa().unwrap().as_ptr()),
+                caa_addr + 64
+            );
+        }
+
+        cpu.update_guest_vmsa_caa(second_phys, first_phys);
+        update_guest_mappings().unwrap();
+        with_pgtable(|pgtable| {
+            assert_eq!(pgtable.phys_addr(vmsa_addr).unwrap(), second_phys);
+            assert_eq!(pgtable.phys_addr(caa_addr).unwrap(), first_phys);
+        });
+
+        cpu.clear_guest_vmsa_if_match(second_phys);
+        assert!(matches!(
+            update_guest_mappings(),
+            Err(SvsmError::MissingVMSA)
+        ));
+        with_pgtable(|pgtable| {
+            assert!(pgtable.phys_addr(vmsa_addr).is_err());
+            assert_eq!(pgtable.phys_addr(caa_addr).unwrap(), first_phys);
+        });
+
+        guest_vmsa_ref().update_caa(None);
+        assert!(matches!(
+            update_guest_mappings(),
+            Err(SvsmError::MissingVMSA)
+        ));
+        with_pgtable(|pgtable| assert!(pgtable.phys_addr(caa_addr).is_err()));
+    }
+    set_affinity(original_cpu);
 }
 
 // Expose the offset of critical shared per-CPU fields to assembly.
@@ -491,7 +626,15 @@ impl PerCpu {
         Ok(())
     }
 
-    fn initialize_vm_ranges(&self) -> Result<(), SvsmError> {
+    fn initialize_vm_ranges(&self, cpu_index: usize) -> Result<(), SvsmError> {
+        // Reserve the guest slots and their guard pages in the VMR.
+        let guest_start = percpu_caa_base(cpu_index) - PAGE_SIZE;
+        let guest_end = percpu_vmsa_base(cpu_index) + 2 * PAGE_SIZE;
+        self.vm_range.insert_at(
+            guest_start,
+            VMReserved::new_mapping(guest_end - guest_start),
+        )?;
+
         let temp_mapping_4k = VMReserved::new_mapping(SVSM_PERCPU_TEMP_SIZE_4K);
         self.vm_range
             .insert_at(SVSM_PERCPU_TEMP_BASE_4K, temp_mapping_4k)?;
@@ -529,8 +672,8 @@ impl PerCpu {
         // Map PerCpu data in own page-table
         self.map_self()?;
 
-        // Keep both temporary windows out of the ordinary VMR allocator.
-        self.initialize_vm_ranges()?;
+        // Keep fixed guest and temporary slots out of the VMR allocator.
+        self.initialize_vm_ranges(cpu_index)?;
 
         // Allocate the linker-defined CPU-local data in this CPU's VMR.
         self.percpu_area.map(&self.vm_range, cpu_index)?;
@@ -670,83 +813,6 @@ impl PerCpu {
 
             ..Default::default()
         }
-    }
-
-    fn unmap_guest_vmsa(&self) {
-        assert!(self.shared().cpu_index == this_cpu().get_cpu_index());
-        // Ignore errors - the mapping might or might not be there
-        let _ = self.vm_range.remove(SVSM_PERCPU_VMSA_BASE);
-    }
-
-    fn map_guest_vmsa(&self, paddr: PhysAddr) -> Result<(), SvsmError> {
-        assert!(self.shared().cpu_index == this_cpu().get_cpu_index());
-        let vmsa_mapping = VMPhysMem::new_mapping(paddr, PAGE_SIZE, true);
-        self.vm_range
-            .insert_at(SVSM_PERCPU_VMSA_BASE, vmsa_mapping)?;
-
-        Ok(())
-    }
-
-    pub fn guest_vmsa_ref(&self) -> LockGuard<'_, GuestVmsaRef> {
-        self.shared().guest_vmsa.lock()
-    }
-
-    pub fn alloc_guest_vmsa(&self) -> Result<PhysAddr, SvsmError> {
-        let use_alternate_injection = init_apic_emulation()?;
-
-        let mut vmsa = VmsaPage::new(RMPFlags::GUEST_VMPL)?;
-        let paddr = vmsa.paddr();
-
-        init_guest_vmsa(&mut vmsa, reset_ip(), use_alternate_injection);
-
-        self.shared().update_guest_vmsa(paddr);
-        let _ = VmsaPage::leak(vmsa);
-
-        Ok(paddr)
-    }
-
-    fn unmap_caa(&self) {
-        // Ignore errors - the mapping might or might not be there
-        let _ = self.vm_range.remove(SVSM_PERCPU_CAA_BASE);
-    }
-
-    fn map_guest_caa(&self, paddr: PhysAddr) -> Result<(), SvsmError> {
-        self.unmap_caa();
-
-        let caa_mapping = VMPhysMem::new_mapping(paddr, PAGE_SIZE, true);
-        self.vm_range.insert_at(SVSM_PERCPU_CAA_BASE, caa_mapping)?;
-
-        Ok(())
-    }
-
-    pub fn update_guest_mappings(&self) -> Result<(), SvsmError> {
-        let mut locked = self.guest_vmsa_ref();
-        let mut ret = Ok(());
-
-        if !locked.needs_update() {
-            // If there is no VMSA, then the update request must be considered a
-            // failure even though no work was required.
-            return match locked.vmsa_phys() {
-                Some(_) => Ok(()),
-                None => Err(SvsmError::MissingVMSA),
-            };
-        }
-
-        self.unmap_guest_vmsa();
-        self.unmap_caa();
-
-        match locked.vmsa_phys() {
-            Some(paddr) => self.map_guest_vmsa(paddr)?,
-            None => ret = Err(SvsmError::MissingVMSA),
-        }
-
-        if let Some(paddr) = locked.caa_phys() {
-            self.map_guest_caa(paddr.page_align())?
-        }
-
-        locked.set_updated();
-
-        ret
     }
 
     fn svsm_tr_segment(cpu_index: usize) -> hyperv::HvSegmentRegister {
