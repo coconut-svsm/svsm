@@ -5,7 +5,7 @@
 // Author: Jon Lange (jlange@microsoft.com)
 
 use crate::cpu::idt::common::INT_INJ_VECTOR;
-use crate::cpu::percpu::{PERCPU_AREAS, PerCpuShared, this_cpu};
+use crate::cpu::percpu::{PERCPU_AREAS, PerCpuShared, guest_vmsa_ref};
 use crate::cpu::smp::this_cpu_shared;
 use crate::cpu::x86::apic_post_irq;
 use crate::error::ApicError;
@@ -129,7 +129,7 @@ pub fn init_apic_emulation() -> Result<bool, SvsmError> {
 /// Disable APIC emulation on the current CPU if it is enabled.
 pub fn disable_apic_emulation() {
     let _ = with_guest_apic_mut(|apic| {
-        let mut vmsa_ref = this_cpu().guest_vmsa_ref();
+        let mut vmsa_ref = guest_vmsa_ref();
         let caa = vmsa_ref.caa();
         let vmsa = vmsa_ref.vmsa();
         apic.disable_apic_emulation(&LocalApicCpuState, vmsa, caa);
@@ -139,7 +139,7 @@ pub fn disable_apic_emulation() {
 /// Clear pending APIC interrupt state on the current CPU.
 pub fn clear_pending_interrupts() {
     let _ = with_guest_apic_mut(|apic| {
-        let mut vmsa_ref = this_cpu().guest_vmsa_ref();
+        let mut vmsa_ref = guest_vmsa_ref();
         let caa = vmsa_ref.caa();
         let vmsa = vmsa_ref.vmsa();
         apic.check_delivered_interrupts(vmsa, caa);
@@ -180,7 +180,7 @@ pub fn use_apic_emulation() -> bool {
 
 /// Read an emulated APIC register on the current CPU.
 pub fn read_apic_register(register: u64) -> Result<u64, SvsmError> {
-    let mut vmsa_ref = this_cpu().guest_vmsa_ref();
+    let mut vmsa_ref = guest_vmsa_ref();
     let caa = vmsa_ref.caa();
     let vmsa = vmsa_ref.vmsa();
 
@@ -190,7 +190,7 @@ pub fn read_apic_register(register: u64) -> Result<u64, SvsmError> {
 
 /// Write an emulated APIC register on the current CPU.
 pub fn write_apic_register(register: u64, value: u64) -> Result<(), SvsmError> {
-    let mut vmsa_ref = this_cpu().guest_vmsa_ref();
+    let mut vmsa_ref = guest_vmsa_ref();
     let caa = vmsa_ref.caa();
     let vmsa = vmsa_ref.vmsa();
 

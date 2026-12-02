@@ -35,9 +35,9 @@ SECTIONS
 		KEEP(*(.percpu))
 		percpu_end = .;
 	}
-	/* Keep the section within one fixed per-CPU slot. */
-	ASSERT(SIZEOF(.percpu) > 0 && SIZEOF(.percpu) <= 64 * 1024,
-	       "invalid .percpu section size")
+	/* Only the lower half of each runtime 64 KiB slot holds a template copy. */
+	ASSERT(SIZEOF(.percpu) > 0 && SIZEOF(.percpu) <= 32 * 1024,
+	       ".percpu section must be nonempty and at most 32 KiB")
 	ASSERT(ALIGNOF(.percpu) <= 4096, ".percpu requires more than page alignment")
 	. = ALIGN(4096);
 	.ro_after_init : {
