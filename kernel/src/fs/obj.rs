@@ -94,22 +94,6 @@ impl FsObj {
         }
     }
 
-    pub fn position(&self) -> Result<usize, SvsmError> {
-        let FsObjEntry::File(fh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
-        };
-
-        Ok(fh.position())
-    }
-
-    pub fn file_size(&self) -> Result<usize, SvsmError> {
-        let FsObjEntry::File(fh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
-        };
-
-        Ok(fh.size())
-    }
-
     pub fn truncate(&self, length: usize) -> Result<usize, SvsmError> {
         let FsObjEntry::File(fh) = &self.entry else {
             return Err(SvsmError::FileSystem(FsError::is_dir()));
@@ -220,7 +204,6 @@ mod tests {
         // A write after seeking back still appends.
         obj.seek(SeekMode::Absolute, 0).unwrap();
         obj.write_buffer(&SliceRefBuffer::new(b"cd")).unwrap();
-        assert_eq!(obj.file_size().unwrap(), 4);
 
         let mut buf = [0u8; 4];
         obj.seek(SeekMode::Absolute, 0).unwrap();
@@ -234,7 +217,6 @@ mod tests {
         assert_eq!(other.write(b"ef").unwrap(), 2);
         obj.write_buffer(&SliceRefBuffer::new(b"gh")).unwrap();
         assert_eq!(other.write(b"ij").unwrap(), 2);
-        assert_eq!(obj.file_size().unwrap(), 10);
 
         let mut buf = [0u8; 10];
         obj.seek(SeekMode::Absolute, 0).unwrap();
