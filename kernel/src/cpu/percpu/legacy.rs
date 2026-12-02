@@ -33,7 +33,7 @@ use crate::locking::{
 use crate::mm::pagetable::{
     PTEntryFlags, PageTable, init_percpu_pgtable, load_initial_pgtable, with_pgtable_mut,
 };
-use crate::mm::vm::{Mapping, VMKernelStack, VMPhysMem, VMR, VMRMapping, VMReserved};
+use crate::mm::vm::{VMKernelStack, VMPhysMem, VMR, VMReserved};
 use crate::mm::{
     PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK, SVSM_CONTEXT_SWITCH_STACK, SVSM_PERCPU_BASE,
     SVSM_PERCPU_CAA_BASE, SVSM_PERCPU_END, SVSM_PERCPU_TEMP_BASE_2M, SVSM_PERCPU_TEMP_BASE_4K,
@@ -67,7 +67,7 @@ use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering;
 use cpuarch::vmsa::VMSA;
 
-use super::key::PerCpuArea;
+use super::key::{PerCpuArea, percpu_gs_base};
 
 // PERCPU areas virtual addresses into shared memory
 pub static PERCPU_AREAS: PerCpuAreas = PerCpuAreas::new();
@@ -514,6 +514,7 @@ impl PerCpu {
     pub fn setup(
         &self,
         mut pgtable: PageBox<PageTable>,
+        cpu_index: usize,
     ) -> Result<
         (
             PageBox<PageTable>,
@@ -532,7 +533,7 @@ impl PerCpu {
         self.initialize_vm_ranges()?;
 
         // Allocate the linker-defined CPU-local data in this CPU's VMR.
-        self.percpu_area.map(self)?;
+        self.percpu_area.map(&self.vm_range, cpu_index)?;
 
         let init_shadow_stack = cpu_has_feat(Feature::CetSS)
             .then(|| self.allocate_init_shadow_stack())
@@ -573,8 +574,9 @@ impl PerCpu {
         init_shadow_stack: Option<VirtAddr>,
         exception_stacks: ExceptionStacks,
     ) {
-        let initialize_keys = self.percpu_area.initialize();
-        self.percpu_area.load();
+        let cpu_index = shared.cpu_index();
+        let initialize_keys = self.percpu_area.initialize(cpu_index);
+        PerCpuArea::load(cpu_index);
         if !initialize_keys {
             return;
         }
@@ -629,10 +631,11 @@ impl PerCpu {
         start_rip: u64,
         pgtable: &PageTable,
         context_switch_stack: VirtAddr,
+        cpu_index: usize,
     ) -> hyperv::HvInitialVpContext {
         let data_segment = svsm_data_segment();
         let mut gs_segment = data_segment;
-        gs_segment.base = self.percpu_area.gs_base() as u64;
+        gs_segment.base = percpu_gs_base(cpu_index) as u64;
 
         hyperv::HvInitialVpContext {
             rip: start_rip,
@@ -654,7 +657,7 @@ impl PerCpu {
             es: data_segment,
             fs: data_segment,
             gs: gs_segment,
-            tr: self.svsm_tr_segment(),
+            tr: Self::svsm_tr_segment(cpu_index),
 
             gdtr: svsm_gdt_segment(),
             idtr: svsm_idt_segment(),
@@ -746,29 +749,13 @@ impl PerCpu {
         ret
     }
 
-    fn svsm_tr_segment(&self) -> hyperv::HvSegmentRegister {
+    fn svsm_tr_segment(cpu_index: usize) -> hyperv::HvSegmentRegister {
         hyperv::HvSegmentRegister {
             selector: SVSM_TSS,
             attributes: SVSM_TR_ATTRIBUTES,
             limit: TSS_LIMIT as u32,
-            base: tss_address(self),
+            base: tss_address(cpu_index),
         }
-    }
-
-    /// Create a new virtual memory mapping in the PerCpu VMR
-    ///
-    /// # Arguments
-    ///
-    /// * `mapping` - The mapping to insert into the PerCpu VMR
-    ///
-    /// # Returns
-    ///
-    /// On success, a new ['VMRMapping'} that provides a virtual memory address for
-    /// the mapping which remains valid until the ['VRMapping'] is dropped.
-    ///
-    /// On error, an ['SvsmError'].
-    pub fn new_mapping(&self, mapping: Mapping) -> Result<VMRMapping<&VMR>, SvsmError> {
-        VMRMapping::new(&self.vm_range, mapping)
     }
 
     pub fn handle_pf(&self, vaddr: VirtAddr, write: bool) -> Result<(), SvsmError> {

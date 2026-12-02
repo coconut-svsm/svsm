@@ -5,7 +5,6 @@
 // Author: Joerg Roedel <jroedel@suse.de>
 
 use super::gdt::{GDT, GDTEntry};
-use super::percpu::PerCpu;
 use crate::address::VirtAddr;
 use core::arch::asm;
 use core::mem::offset_of;
@@ -64,8 +63,8 @@ pub fn load_gdt_tss(init_gdt: bool) {
     }
 }
 
-pub fn tss_address(percpu: &PerCpu) -> u64 {
-    TSS.ptr_for(percpu) as u64
+pub fn tss_address(cpu_index: usize) -> u64 {
+    TSS.ptr_for(cpu_index) as u64
 }
 
 /// # Safety
