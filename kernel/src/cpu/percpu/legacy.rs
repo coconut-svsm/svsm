@@ -57,7 +57,6 @@ use crate::utils::MemoryRegion;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::mem::offset_of;
 use core::mem::size_of;
@@ -555,10 +554,6 @@ impl PerCpu {
         this_cpu_shared()
     }
 
-    pub fn get_cpu_index(&self) -> usize {
-        self.shared().cpu_index()
-    }
-
     pub fn get_apic_id(&self) -> u32 {
         self.shared().apic_id()
     }
@@ -834,30 +829,6 @@ pub fn this_cpu() -> &'static PerCpu {
     // dereferencing a pointer to that address is safe. The PerCPU area is also
     // never freed, so using a static lifetime is safe as well.
     unsafe { &*SVSM_PERCPU_BASE.as_ptr::<PerCpu>() }
-}
-
-pub fn try_this_cpu() -> Option<&'static PerCpu> {
-    let mut rcx: u64;
-
-    // SAFETY: Inline assembly to test the validity of the PerCpu page.
-    // Any #PF generated here is handled by the #PF handler and it will
-    // either return an error in %rcx or crash the system. This however
-    // does not impact any state related to memory safety.
-    unsafe {
-        asm!("1: movq ({0}), {1}",
-             "   xorq %rcx, %rcx",
-             "2:",
-             ".pushsection \"__early_exception_table\",\"a\"",
-             ".balign 16",
-             ".quad (1b)",
-             ".quad (2b)",
-             ".popsection",
-                in(reg) SVSM_PERCPU_BASE.bits(),
-                out(reg) _,
-                out("rcx") rcx,
-                options(att_syntax, nostack));
-    }
-    if rcx == 0 { Some(this_cpu()) } else { None }
 }
 
 #[derive(Debug, Clone, Copy)]
