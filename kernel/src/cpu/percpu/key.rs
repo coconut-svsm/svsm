@@ -563,7 +563,8 @@ mod tests {
 mod svsm_tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::cpu::percpu::{PERCPU_AREAS, this_cpu};
+    use crate::cpu::percpu::PERCPU_AREAS;
+    use crate::cpu::smp::this_cpu_shared;
     use crate::task::set_affinity;
 
     percpu! {
@@ -583,7 +584,7 @@ mod svsm_tests {
 
     #[test]
     fn test_cpu_local_values() {
-        let original_cpu = this_cpu().get_cpu_index();
+        let original_cpu = this_cpu_shared().cpu_index();
         let cpu_count = PERCPU_AREAS.len();
 
         for cpu in 0..cpu_count {

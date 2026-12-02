@@ -4,7 +4,8 @@
 //
 // Author: Joerg Roedel <jroedel@suse.de>
 
-use crate::cpu::percpu::{PERCPU_AREAS, this_cpu};
+use crate::cpu::percpu::PERCPU_AREAS;
+use crate::cpu::smp::this_cpu_shared;
 use crate::protocols::apic::apic_protocol_request;
 use crate::protocols::core::core_protocol_request;
 use crate::protocols::errors::{SvsmReqError, SvsmResultCode};
@@ -90,7 +91,7 @@ fn request_loop_once(
 
 pub fn request_loop_start(_: usize) {
     // This should always be started on the BSP.
-    debug_assert_eq!(this_cpu().get_cpu_index(), 0);
+    debug_assert_eq!(this_cpu_shared().cpu_index(), 0);
 
     // Start an additional request loop task for each other processor in the
     // system.
