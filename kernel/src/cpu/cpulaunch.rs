@@ -8,6 +8,7 @@ use super::isst::load_isst;
 use super::percpu::ExceptionStacks;
 use super::percpu::PerCpu;
 use super::percpu::PerCpuShared;
+use super::percpu::{mark_percpu_ready, try_current_cpu_index};
 use super::shadow_stack::is_cet_ss_enabled;
 use super::tss::load_gdt_tss;
 use super::vmsa::{init_percpu_svsm_vmsa, init_svsm_vmsa};
@@ -149,5 +150,7 @@ pub fn initialize_cpu(launch: CpuLaunch, platform: &dyn SvsmPlatform) -> Result<
     }
 
     set_current_stack(launch.current_stack);
+    debug_assert!(try_current_cpu_index().is_none());
+    mark_percpu_ready(launch.shared.cpu_index());
     percpu.setup_on_cpu(platform)
 }

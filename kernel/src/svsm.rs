@@ -23,7 +23,7 @@ use svsm::cpu::features::{Feature, cpu_has_feat};
 use svsm::cpu::gdt::GLOBAL_GDT;
 use svsm::cpu::idt::svsm::{early_idt_init, idt_init};
 use svsm::cpu::idt::{EARLY_IDT_ENTRIES, IDT, IdtEntry};
-use svsm::cpu::percpu::{PERCPU_AREAS, PerCpu, cpu_idle_loop, try_this_cpu};
+use svsm::cpu::percpu::{PERCPU_AREAS, PerCpu, cpu_idle_loop, try_current_cpu_index};
 use svsm::cpu::shadow_stack::initial_shadow_stack;
 use svsm::cpu::shadow_stack::{
     MODE_64BIT, S_CET, SCetFlags, set_cet_ss_enabled, shadow_stack_info,
@@ -682,11 +682,8 @@ fn __panic(info: &PanicInfo<'_>) {
         secrets_page.clear_vmpck(3);
     }
 
-    if let Some(cpu) = try_this_cpu() {
-        log::error!(
-            "Panic on CPU[{}]! COCONUT-SVSM Version: {COCONUT_VERSION}",
-            cpu.get_cpu_index(),
-        );
+    if let Some(cpu_index) = try_current_cpu_index() {
+        log::error!("Panic on CPU[{cpu_index}]! COCONUT-SVSM Version: {COCONUT_VERSION}");
     } else {
         log::error!("Panic on CPU[?]! COCONUT-SVSM Version: {COCONUT_VERSION}");
     }
