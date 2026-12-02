@@ -6,35 +6,24 @@
 
 extern crate alloc;
 
-use super::super::cpulaunch::CpuLaunch;
+use super::super::cpulaunch::ExceptionStacks;
 use super::super::features::{Feature, cpu_has_feat};
 use super::super::ipi::IpiState;
-use super::super::isst::{
-    double_fault_shadow_stack, init_double_fault_shadow_stack, init_isst, load_isst,
-};
-use super::super::shadow_stack::{init_initial_shadow_stack, init_shadow_stack, is_cet_ss_enabled};
-use super::super::smp::{init_percpu_shared, this_cpu_shared};
-use super::super::tss::{double_fault_stack, init_double_fault_stack, setup_tss, tss_address};
+use super::super::shadow_stack::init_shadow_stack;
+use super::super::smp::this_cpu_shared;
+use super::key::{percpu_caa_base, percpu_vmsa_base};
 use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::IrqGuard;
 use crate::cpu::ShadowStackInit;
 use crate::cpu::apic::init_apic_emulation;
-use crate::cpu::control_regs::{read_cr0, read_cr4};
 use crate::cpu::cpuset::MAX_CPUS;
-use crate::cpu::efer::{disable_syscall_insn, read_efer};
 use crate::cpu::tlb::flush_tlb_global_percpu_page;
-use crate::cpu::tss::TSS_LIMIT;
 use crate::cpu::vmsa::{init_guest_vmsa, reset_ip};
-use crate::cpu::vmsa::{svsm_code_segment, svsm_data_segment, svsm_gdt_segment, svsm_idt_segment};
-use crate::cpu::x86::apic_id;
 use crate::error::SvsmError;
-use crate::hyperv::{self, allocate_hypercall_pages};
 use crate::locking::{
     LockGuard, RWLock, RWLockIrqSafe, ReadLockGuardIrqSafe, SpinLock, WriteLockGuardIrqSafe,
 };
-use crate::mm::pagetable::{
-    PTEntryFlags, PageTable, init_percpu_pgtable, load_initial_pgtable, with_pgtable_mut,
-};
+use crate::mm::pagetable::{PTEntryFlags, PageTable, with_pgtable_mut};
 use crate::mm::vm::{VMKernelStack, VMPhysMem, VMR, VMReserved};
 use crate::mm::{
     PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK, SVSM_CONTEXT_SWITCH_STACK, SVSM_PERCPU_BASE,
@@ -42,7 +31,6 @@ use crate::mm::{
     SVSM_PERCPU_TEMP_SIZE_4K, SVSM_SHADOW_STACK_ISST_DF_BASE, SVSM_SHADOW_STACKS_INIT_TASK,
     SVSM_STACK_IST_DF_BASE, virt_to_phys,
 };
-use crate::platform::SvsmPlatform;
 use crate::requests::SvsmCaa;
 use crate::sev::utils::RMPFlags;
 use crate::sev::vmsa::VmsaPage;
@@ -51,8 +39,7 @@ use crate::task::TaskPointer;
 use crate::task::schedule;
 use crate::task::scheduler_idle;
 use crate::task::wake_and_schedule_task;
-use crate::task::{init_context_switch_stack, init_current_stack};
-use crate::types::{PAGE_SIZE, PageSize, SVSM_TR_ATTRIBUTES, SVSM_TSS};
+use crate::types::{PAGE_SIZE, PageSize};
 use crate::utils::MemoryRegion;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -67,7 +54,7 @@ use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering;
 use cpuarch::vmsa::VMSA;
 
-use super::key::{PerCpuArea, percpu_caa_base, percpu_gs_base, percpu_vmsa_base};
+use super::key::PerCpuArea;
 
 // PERCPU areas virtual addresses into shared memory
 pub static PERCPU_AREAS: PerCpuAreas = PerCpuAreas::new();
@@ -523,12 +510,6 @@ where
     vm_range: VMR,
 }
 
-#[derive(Debug)]
-pub struct ExceptionStacks {
-    double_fault: VirtAddr,
-    double_fault_shadow: Option<VirtAddr>,
-}
-
 impl PerCpu {
     /// Creates a new default [`PerCpu`] struct.
     fn new() -> Result<Self, SvsmError> {
@@ -548,14 +529,6 @@ impl PerCpu {
         let page = PageBox::try_new(Self::new()?)?;
         let percpu = PageBox::leak(page);
         Ok(percpu)
-    }
-
-    pub fn shared(&self) -> &PerCpuShared {
-        this_cpu_shared()
-    }
-
-    pub fn get_apic_id(&self) -> u32 {
-        self.shared().apic_id()
     }
 
     pub fn init_page_table(&self) -> Result<(), SvsmError> {
@@ -704,119 +677,10 @@ impl PerCpu {
         ))
     }
 
-    pub(in crate::cpu) fn setup_percpu_keys(
-        &self,
-        shared: &'static PerCpuShared,
-        pgtable: &'static mut PageTable,
-        context_switch_stack: VirtAddr,
-        init_shadow_stack: Option<VirtAddr>,
-        exception_stacks: ExceptionStacks,
-    ) {
-        let cpu_index = shared.cpu_index();
-        let initialize_keys = self.percpu_area.initialize(cpu_index);
+    pub(in crate::cpu) fn initialize_percpu_area(&self, cpu_index: usize) -> bool {
+        let initialized = self.percpu_area.initialize(cpu_index);
         PerCpuArea::load(cpu_index);
-        if !initialize_keys {
-            return;
-        }
-
-        init_percpu_shared(shared);
-
-        // Publish values prepared by the boot CPU now that this CPU can
-        // access its linker-backed per-CPU keys through %gs.
-        init_percpu_pgtable(pgtable);
-        init_context_switch_stack(context_switch_stack);
-        init_current_stack();
-        init_initial_shadow_stack(init_shadow_stack);
-        init_double_fault_stack(Some(exception_stacks.double_fault));
-        init_double_fault_shadow_stack(exception_stacks.double_fault_shadow);
-        setup_tss(double_fault_stack().unwrap());
-        init_isst(double_fault_shadow_stack());
-    }
-
-    // Setup code which needs to run on the target CPU
-    pub(in crate::cpu) fn setup_on_cpu(
-        &self,
-        platform: &dyn SvsmPlatform,
-    ) -> Result<(), SvsmError> {
-        // System calls from user mode rely on the syscall instruction
-        // raising #UD, see ex_handler_invalid_opcode().
-        disable_syscall_insn();
-
-        // Initialize platform resources before allocating shared pages.
-        platform.setup_percpu_current()?;
-
-        // The BSP allocates these later, when Hyper-V is initialized.
-        if self.shared().cpu_index() != 0 && cpu_has_feat(Feature::HyperV) {
-            allocate_hypercall_pages()?;
-        }
-        assert!(apic_id() == self.get_apic_id());
-        Ok(())
-    }
-
-    pub fn load(&'static self) {
-        // SAFETY: along with the page table we are also uploading the right
-        // TSS and ISST to ensure a memory safe execution state
-        unsafe { load_initial_pgtable() };
-        super::super::tss::load_gdt_tss(false);
-        if is_cet_ss_enabled() {
-            load_isst();
-        }
-    }
-
-    /// Fill in the initial context structure for the SVSM.
-    pub(in crate::cpu) fn get_initial_context(
-        &self,
-        start_rip: u64,
-        pgtable: &PageTable,
-        context_switch_stack: VirtAddr,
-        cpu_index: usize,
-    ) -> hyperv::HvInitialVpContext {
-        let data_segment = svsm_data_segment();
-        let mut gs_segment = data_segment;
-        gs_segment.base = percpu_gs_base(cpu_index) as u64;
-
-        hyperv::HvInitialVpContext {
-            rip: start_rip,
-            // Use the context switch stack as its initial stack. This stack
-            // will later serve as the transitory stack during context
-            // switching. It is accessible after switching to the first task's
-            // page table because it resides in the PerCpu virtual range.
-            //
-            // See switch_to() for details.
-            rsp: context_switch_stack
-                .checked_sub(size_of::<*mut CpuLaunch>())
-                .unwrap()
-                .into(),
-            rflags: 2,
-
-            cs: svsm_code_segment(),
-            ss: data_segment,
-            ds: data_segment,
-            es: data_segment,
-            fs: data_segment,
-            gs: gs_segment,
-            tr: Self::svsm_tr_segment(cpu_index),
-
-            gdtr: svsm_gdt_segment(),
-            idtr: svsm_idt_segment(),
-
-            cr0: read_cr0().bits(),
-            cr3: pgtable.cr3_value().into(),
-            cr4: read_cr4().bits(),
-            efer: read_efer().bits(),
-            pat: 0x0007040600070406u64,
-
-            ..Default::default()
-        }
-    }
-
-    fn svsm_tr_segment(cpu_index: usize) -> hyperv::HvSegmentRegister {
-        hyperv::HvSegmentRegister {
-            selector: SVSM_TSS,
-            attributes: SVSM_TR_ATTRIBUTES,
-            limit: TSS_LIMIT as u32,
-            base: tss_address(cpu_index),
-        }
+        initialized
     }
 
     pub fn handle_pf(&self, vaddr: VirtAddr, write: bool) -> Result<(), SvsmError> {
