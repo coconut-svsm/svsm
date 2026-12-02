@@ -207,12 +207,6 @@ pub fn flush_tlb_global_percpu() {
     TlbFlushScope::all().with_global(true).flush_percpu();
 }
 
-pub fn flush_tlb_global_percpu_range(region: MemoryRegion<VirtAddr>, pgsize: PageSize) {
-    TlbFlushScope::range(region, pgsize)
-        .with_global(true)
-        .flush_percpu();
-}
-
 pub fn flush_tlb_global_percpu_page(vaddr: VirtAddr, pgsize: PageSize) {
     TlbFlushScope::page(vaddr, pgsize)
         .with_global(true)
