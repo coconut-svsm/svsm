@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+use super::filesystem::seek_target;
 use super::{Buffer, DirEntry, Directory, FileHandle, FileName, FsError};
 use crate::error::SvsmError;
 use crate::locking::SpinLock;
@@ -72,12 +73,25 @@ impl FsObj {
     }
 
     /// Changes the file offset like the Linux lseek() and returns it.
+    ///
+    /// The offset of a directory is the position of the next entry. It can be
+    /// set to the start of the directory or relative to the current
+    /// position, also after the last entry, where no entries are listed.
     pub fn seek(&self, mode: SeekMode, offset: i64) -> Result<usize, SvsmError> {
-        let FsObjEntry::File(fh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
-        };
-
-        fh.seek(mode, offset)
+        match &self.entry {
+            FsObjEntry::File(fh) => fh.seek(mode, offset),
+            FsObjEntry::Directory(dh) => {
+                let mut next = dh.next.lock();
+                let base = match mode {
+                    SeekMode::Absolute => 0,
+                    SeekMode::Relative => *next,
+                    // The end of a directory has no meaning.
+                    SeekMode::End => return Err(SvsmError::FileSystem(FsError::inval())),
+                };
+                *next = seek_target(base, offset)?;
+                Ok(*next)
+            }
+        }
     }
 
     pub fn position(&self) -> Result<usize, SvsmError> {
@@ -257,6 +271,16 @@ mod tests {
         assert!(dir.lookup_entry("file").unwrap().is_file());
         let file = FsObj::new_file(open_rw("fsobj_directory/file").unwrap());
         assert!(file.directory().is_none());
+
+        // The offset of a directory is the position of its next entry. Like
+        // on Linux, it can be after the last entry, and cannot be relative to
+        // the end.
+        assert_eq!(obj.seek(SeekMode::Relative, 1).unwrap(), 1);
+        assert_eq!(obj.seek(SeekMode::Relative, 5).unwrap(), 6);
+        assert_eq!(obj.seek(SeekMode::Absolute, 0).unwrap(), 0);
+        assert!(obj.seek(SeekMode::Relative, -1).is_err());
+        assert!(obj.seek(SeekMode::End, 0).is_err());
+        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 0);
 
         // Cleanup
         unlink("fsobj_directory/file").unwrap();
