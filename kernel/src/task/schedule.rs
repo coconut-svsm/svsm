@@ -58,6 +58,7 @@ use crate::error::SvsmError;
 use crate::fs::Directory;
 use crate::locking::{RWLock, SpinLock};
 use crate::mm::SVSM_CONTEXT_SWITCH_SHADOW_STACK;
+use crate::mm::pagetable::populate_percpu_mappings;
 use crate::mm::ptguards::has_percpu_mappings;
 use crate::platform::SVSM_PLATFORM;
 use crate::utils::MemoryRegion;
@@ -348,7 +349,7 @@ pub fn start_kernel_task<S: Into<Arc<str>>>(
     name: S,
 ) -> Result<TaskPointer, SvsmError> {
     let cpu = this_cpu();
-    let task = Task::create(cpu, start_info, name.into())?;
+    let task = Task::create(start_info, name.into())?;
     TASKLIST.lock().list().push_back(task.clone());
 
     // Put task on the runqueue of this CPU
@@ -375,7 +376,6 @@ pub fn start_kernel_thread(start_info: KernelThreadStartInfo) -> Result<TaskPoin
     let current_task = current_task();
     let cpu = this_cpu();
     let task = Task::create_thread(
-        cpu,
         start_info,
         current_task.get_task_name().clone(),
         current_task,
@@ -406,8 +406,7 @@ pub fn create_user_task<S: Into<Arc<str>>>(
     root: Arc<dyn Directory>,
     name: S,
 ) -> Result<TaskPointer, SvsmError> {
-    let cpu = this_cpu();
-    Task::create_user(cpu, info, root, name.into())
+    Task::create_user(info, root, name.into())
 }
 
 /// Finished user-space task creation by putting the task on the global
@@ -666,7 +665,7 @@ pub unsafe fn update_task_percpu_page_tables(t: *const Task) {
     // SAFETY: the caller guarantees the correctness of the task pointer.
     let task = unsafe { &*t };
     let mut pt = task.page_table.lock_write();
-    this_cpu().populate_page_table(&mut pt);
+    populate_percpu_mappings(&mut pt);
 }
 
 /// Perform a task switch and hand the CPU over to the next task on the
