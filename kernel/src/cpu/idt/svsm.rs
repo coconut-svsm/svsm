@@ -472,7 +472,12 @@ fn handle_system_call(ctxt: &mut X86ExceptionContext) {
         SysNo::Read => sys_read(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
         SysNo::Write => sys_write(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
         SysNo::SvsmExec => sys_exec(ctxt.regs.rdi, ctxt.regs.rsi, ctxt.regs.rdx),
-        SysNo::SvsmOpen => sys_open(ctxt.regs.rdi, ctxt.regs.rsi, ctxt.regs.rdx),
+        SysNo::Openat => sys_open(
+            ctxt.regs.rdi as i32,
+            ctxt.regs.rsi,
+            ctxt.regs.rdx as u32,
+            ctxt.regs.r10 as u32,
+        ),
         SysNo::Lseek => sys_seek(
             ctxt.regs.rdi as u32,
             ctxt.regs.rsi as i64,
