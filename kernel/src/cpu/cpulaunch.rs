@@ -96,8 +96,12 @@ impl CpuLaunch {
     }
 
     pub fn get_initial_context(&self, start_rip: u64) -> hyperv::HvInitialVpContext {
-        self.percpu
-            .get_initial_context(start_rip, &self.pgtable, self.context_switch_stack)
+        self.percpu.get_initial_context(
+            start_rip,
+            &self.pgtable,
+            self.context_switch_stack,
+            self.shared.cpu_index(),
+        )
     }
 
     pub fn alloc_svsm_vmsa(
