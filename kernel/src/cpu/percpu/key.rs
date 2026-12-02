@@ -82,14 +82,14 @@ fn percpu_section_size() -> usize {
 
 /// Return the relocation delta installed in GS.base on the target CPU.
 #[cfg(target_os = "none")]
-pub(super) fn percpu_gs_base(cpu_index: usize) -> usize {
+pub(in crate::cpu) fn percpu_gs_base(cpu_index: usize) -> usize {
     percpu_section_base(cpu_index)
         .as_usize()
         .wrapping_sub(ptr::addr_of!(percpu_start) as usize)
 }
 
 #[cfg(not(target_os = "none"))]
-pub(super) fn percpu_gs_base(_cpu_index: usize) -> usize {
+pub(in crate::cpu) fn percpu_gs_base(_cpu_index: usize) -> usize {
     0
 }
 
