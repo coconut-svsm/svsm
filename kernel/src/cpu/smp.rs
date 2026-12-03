@@ -215,12 +215,15 @@ pub fn set_ap_start_context(
 #[unsafe(no_mangle)]
 extern "C" fn start_ap(launch: *mut CpuLaunch) -> ! {
     fence(Ordering::Acquire);
-    // SAFETY: the BSP created this pointer with Box::into_raw() and transfers
-    // ownership exactly once through the initial AP stack slot.
-    let launch = unsafe { Box::from_raw(launch) };
-    // SAFETY: The AP is running on its launch root before it consumes the
-    // record passed through its initial stack.
-    unsafe { initialize_cpu(*launch, &**SVSM_PLATFORM) }.expect("Failed to initialize AP");
+    // Free the box storage after initialization, before entering the scheduler.
+    {
+        // SAFETY: the BSP created this pointer with Box::into_raw() and transfers
+        // ownership exactly once through the initial AP stack slot.
+        let launch = unsafe { Box::from_raw(launch) };
+        // SAFETY: The AP is running on its launch root before it consumes the
+        // record passed through its initial stack.
+        unsafe { initialize_cpu(*launch, &**SVSM_PLATFORM) }.expect("Failed to initialize AP");
+    }
     load_static_idt();
 
     if is_cet_ss_enabled() {
