@@ -379,6 +379,7 @@ unsafe fn svsm_start(
         context_switch_stack,
         init_shadow_stack,
         exception_stacks,
+        ..
     } = bsp_percpu
         .setup(init_pgtable)
         .expect("Failed to setup BSP per-cpu area");
