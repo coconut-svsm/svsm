@@ -12,7 +12,7 @@ use core::ops::Add;
 /// An abstraction over a memory region, expressed in terms of physical
 /// ([`PhysAddr`](crate::address::PhysAddr)) or virtual
 /// ([`VirtAddr`](crate::address::VirtAddr)) addresses.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryRegion<A> {
     start: A,
     end: A,
