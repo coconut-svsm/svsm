@@ -396,6 +396,15 @@ pub struct ExceptionStacks {
     double_fault_shadow: Option<VirtAddr>,
 }
 
+/// State prepared by [`PerCpu::setup()`] for launching a CPU.
+#[derive(Debug)]
+pub struct PerCpuSetup {
+    pub pgtable: PageBox<PageTable>,
+    pub context_switch_stack: VirtAddr,
+    pub init_shadow_stack: Option<VirtAddr>,
+    pub exception_stacks: ExceptionStacks,
+}
+
 impl PerCpu {
     /// Creates a new default [`PerCpu`] struct.
     fn new() -> Result<Self, SvsmError> {
@@ -512,18 +521,7 @@ impl PerCpu {
         self.vm_range.dump_ranges();
     }
 
-    pub fn setup(
-        &self,
-        mut pgtable: PageBox<PageTable>,
-    ) -> Result<
-        (
-            PageBox<PageTable>,
-            VirtAddr,
-            Option<VirtAddr>,
-            ExceptionStacks,
-        ),
-        SvsmError,
-    > {
+    pub fn setup(&self, mut pgtable: PageBox<PageTable>) -> Result<PerCpuSetup, SvsmError> {
         self.init_page_table()?;
 
         // Map PerCpu data in own page-table
@@ -555,15 +553,15 @@ impl PerCpu {
 
         self.finish_page_table(&mut pgtable);
 
-        Ok((
+        Ok(PerCpuSetup {
             pgtable,
             context_switch_stack,
             init_shadow_stack,
-            ExceptionStacks {
+            exception_stacks: ExceptionStacks {
                 double_fault,
                 double_fault_shadow,
             },
-        ))
+        })
     }
 
     pub(in crate::cpu) fn setup_percpu_keys(

@@ -11,7 +11,7 @@ use crate::address::Address;
 use crate::address::PhysAddr;
 use crate::cpu::cpulaunch::{CpuLaunch, initialize_cpu};
 use crate::cpu::idt::load_static_idt;
-use crate::cpu::percpu::{PERCPU_AREAS, PerCpu, PerCpuShared, this_cpu};
+use crate::cpu::percpu::{PERCPU_AREAS, PerCpu, PerCpuSetup, PerCpuShared, this_cpu};
 use crate::cpu::shadow_stack::{
     MODE_64BIT, S_CET, SCetFlags, initial_shadow_stack, is_cet_ss_enabled,
 };
@@ -72,8 +72,12 @@ fn start_cpu(
     let start_rip: u64 = start_ap_entry as *const () as usize as u64;
     let percpu = PerCpu::alloc()?;
     let pgtable = new_pgtable()?;
-    let (pgtable, context_switch_stack, init_shadow_stack, exception_stacks) =
-        percpu.setup(pgtable)?;
+    let PerCpuSetup {
+        pgtable,
+        context_switch_stack,
+        init_shadow_stack,
+        exception_stacks,
+    } = percpu.setup(pgtable)?;
 
     let stack_slot = context_switch_stack
         .checked_sub(size_of::<*mut CpuLaunch>())
