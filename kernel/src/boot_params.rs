@@ -12,7 +12,7 @@ use crate::error::SvsmError;
 use crate::mm::alloc::free_multiple_pages;
 use crate::mm::{PAGE_SIZE, PerCPUPageMappingGuard, TryPtr};
 use crate::platform::{PageStateChangeOp, PageValidateOp, SVSM_PLATFORM, SevFWMetaData};
-use crate::utils::{MemoryRegion, page_align_up, round_to_pages};
+use crate::utils::{MemoryRegion, round_to_pages};
 use alloc::vec::Vec;
 use bootdefs::boot_params::BootParamBlock;
 use bootdefs::boot_params::IgvmParamPage;
@@ -208,20 +208,27 @@ impl BootParams<'_> {
         Ok(regions)
     }
 
+    /// Returns the page-aligned region covering the guest memory map area, if
+    /// the parameters include one.
+    fn memory_map_region(&self) -> Option<MemoryRegion<PhysAddr>> {
+        let fw_info = &self.boot_param_block.firmware;
+        let gpa = PhysAddr::from(fw_info.memory_map_address as u64);
+        let region = MemoryRegion::new(gpa, fw_info.memory_map_size as usize);
+        // Guest memory map might not be page-aligned or page-sized.
+        (!region.is_empty()).then(|| region.page_align())
+    }
+
     pub fn write_guest_memory_map(&self, map: &[MemoryRegion<PhysAddr>]) -> Result<(), SvsmError> {
         // If the parameters do not include a guest memory map area, then no
         // work is required.
         let fw_info = &self.boot_param_block.firmware;
-        if fw_info.memory_map_size == 0 {
+        let Some(mem_map_region) = self.memory_map_region() else {
             return Ok(());
-        }
+        };
         let mem_map_size = fw_info.memory_map_size as usize;
 
         // Map the guest memory map area into the address space.
         let mem_map_gpa = PhysAddr::from(fw_info.memory_map_address as u64);
-        // Guest memory map might not be page-aligned or page-sized.
-        let mem_map_region =
-            MemoryRegion::new(mem_map_gpa.page_align(), page_align_up(mem_map_size));
         log::info!(
             "Filling guest IGVM memory map at {mem_map_gpa:#018x} size {mem_map_size:#018x}"
         );
