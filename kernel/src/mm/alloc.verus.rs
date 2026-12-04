@@ -582,75 +582,80 @@ impl HeapMemoryRegion {
 #[cfg(verus_keep_ghost_body)]
 macro_rules! grant_info_write {
     ($mr: ident, $perm: ident => $mem: ident, $reserved: ident, $id: ident) => {
-        proof_decl! {
-            let tracked mut $perm = $perm;
-            let tracked ($mem, mut info) = $perm.tracked_take();
+        verus_proof_expr!({
+            let tracked mut perm = $perm;
+            let tracked (mem, mut info) = perm.tracked_take();
             $mr.perms.borrow_mut().info.tracked_unshare_for_write(&mut info);
-            let tracked mut $reserved = info.tracked_expose();
-            let ghost $id = info.id();
-        }
+
+            $mem = mem;
+            $reserved = info.tracked_expose();
+            $id = info.id();
+        })
     };
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! revoke_info_write {
     ($mr: ident, $pfn: ident, $order: ident, $mem: ident, $reserved: ident, $id: ident => $p: ident) => {
-        proof_decl!{
+        verus_proof_expr!({
             let tracked info = $mr.perms.borrow_mut().info.tracked_insert_unit($order, $pfn, $id, $reserved);
-            let tracked mut $p = PgUnitPerm {mem: $mem, info, typ: arbitrary()};
-        }
+            $p = PgUnitPerm {mem: $mem, info, typ: arbitrary()};
+        })
     }
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_free_page_pre {
     ($mr: ident, $perm: ident, $pfn: ident => $mem: ident, $reserved: ident, $head_info: ident, $id: ident) => {
-        proof_decl! {
-            grant_info_write!($mr, $perm => $mem, $reserved, $id);
-            let tracked mut $head_info = $reserved.tracked_remove($pfn);
-        }
+        grant_info_write!($mr, $perm => $mem, $reserved, $id);
+        verus_proof_expr!({
+            $head_info = $reserved.tracked_remove($pfn);
+        });
     };
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_free_page_post {
     ($mr: ident, $pfn: ident, $order: ident, $mem: ident, $reserved: ident, $head_info: ident, $id: ident) => {
-        proof_decl! {
+        verus_proof_expr!({
             $reserved.tracked_insert($pfn, $head_info);
+            let tracked pfn_perm;
             revoke_info_write!($mr, $pfn, $order, $mem, $reserved, $id => pfn_perm);
             $mr.perms.borrow_mut().free.tracked_push($order, $pfn, pfn_perm);
-        }
+        });
     };
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_split_pre {
-    ($mr: ident, $perm: ident, $pfn1: ident, $pfn2: ident, $order: ident, $new_order: ident => $mem: ident, $mem2: ident, $reserved: ident, $reserved2: ident, $info: ident, $id: ident) => {
-        proof_decl!{
+    ($mr: ident, $perm: ident, $pfn1: ident, $pfn2: ident, $order: ident, $new_order: ident => $mem: ident, $mem2: ident, $reserved: ident, $reserved2: ident, $id: ident) => {
+        verus_proof_expr!({
             // To prove that nr_pages[new_order] < usize::MAX - 2.
             $mr.perms.borrow().info.tracked_nr_page_pair($new_order, $order);
 
             // Grant write access to the page info.
             use_type_invariant(&$perm.info);
             grant_info_write!($mr, $perm => $mem, $reserved2, $id);
-
-            let tracked mut $reserved = $reserved2.tracked_remove_keys(Set::range($pfn1, $pfn2));
+            $reserved = $reserved2.tracked_remove_keys(Set::range($pfn1, $pfn2));
 
             // Prove the next page is valid.
             $mr.perms.borrow().free.tracked_next($new_order);
 
             // Split the memory permission to two.
-            let tracked ($mem, $mem2) = $mr.perms.borrow().mr_map.tracked_split_pages($mem, $pfn1, $order);
-        }
+            let tracked (mem, mem2) = $mr.perms.borrow().mr_map.tracked_split_pages($mem, $pfn1, $order);
+            $mem = mem;
+            $mem2 = mem2;
+        });
     }
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_split_post {
     ($mr: ident, $pfn1: ident, $pfn2: ident, $new_order: ident, $mem: ident, $mem2: ident, $reserved: ident, $reserved2: ident, $id: ident, $p1: ident) => {
-        proof_decl! {
+        verus_proof_expr!({
             // Insert the readonly share of info perm for the right pages into
             // the tracked info perm to avoid future write outside.
+            let tracked p2;
             revoke_info_write!($mr, $pfn2, $new_order, $mem2, $reserved2, $id => p2);
 
             // Add the new free perms into the free list.
@@ -658,51 +663,53 @@ macro_rules! lemma_split_post {
             $mr.perms.borrow_mut().free.tracked_push($new_order, $pfn2, p2);
             use_type_invariant(&$p1.info);
             $mr.perms.borrow_mut().free.tracked_push($new_order, $pfn1, $p1);
-        }
+        })
     };
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_merge_pre {
     ($mr: ident, $perm: ident, $p2: ident, $pfn1: ident, $pfn2: ident, $pfn: ident, $order: ident, $new_order: ident => $mem: ident, $reserved: ident, $head_info: ident, $id: ident) => {
-        proof_decl! {
+        verus_proof_expr!({
             // Proves that nr_page[new_order] <= usize:MAX - 1.
             $mr.perms.borrow().info.tracked_nr_page_pair($order, $new_order);
 
-            let tracked (mut $mem, mut info) = $perm.tracked_take();
+            let tracked (mut mem, mut info) = $perm.tracked_take();
 
             // Grant write access to the pfn1 page info.
             // prove nr_page[order] >= 1.
             $mr.perms.borrow_mut().info.tracked_unshare_for_write(&mut info);
 
-            let tracked mut $p2 = $p2;
-            let tracked (mut mem2, mut info2) = $p2.tracked_take();
+            let tracked mut p2 = $p2;
+            let tracked (mem2, mut info2) = p2.tracked_take();
 
             // Grant write access to the pfn1 page info.
             // prove that nr_page[order] >= 2.
             $mr.perms.borrow_mut().info.tracked_unshare_for_write(&mut info2);
 
             // Merge mem2 permissions into mem to cover the merged pages.
-            $mr.perms.borrow().mr_map.tracked_merge_pages(&mut $mem, mem2, $pfn1, $pfn2, $order);
+            $mr.perms.borrow().mr_map.tracked_merge_pages(&mut mem, mem2, $pfn1, $pfn2, $order);
 
             // Split info perms into two groups:
             // one for the allocinfo and another for compound pages.
-            let ghost $id = info.id();
-            let tracked mut $reserved = info.tracked_expose();
+            $id = info.id();
+            $reserved = info.tracked_expose();
             let tracked reserved2 = info2.tracked_expose();
             $reserved.tracked_union_prefer_right(reserved2);
-            let tracked mut $head_info = $reserved.tracked_remove($pfn);
-        }
+            $head_info = $reserved.tracked_remove($pfn);
+            $mem = mem;
+        })
     };
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_merge_post {
     ($mr: ident, $perm: ident, $pfn: ident, $order: ident, $new_order: ident, $mem: ident, $reserved: ident, $head_info: ident, $id: ident) => {
-        proof_decl! {
+        verus_proof_expr!({
             // Insert the readonly share of info perm for the merged memory
             // back into the tracked info perm to avoid future write outside.
             $reserved.tracked_insert($pfn, $head_info);
+            let tracked tmp_perm;
             revoke_info_write!($mr, $pfn, $new_order, $mem, $reserved, $id => tmp_perm);
             *$perm = tmp_perm;
 
@@ -710,7 +717,7 @@ macro_rules! lemma_merge_post {
             assert(2 * (1usize << $order) == (1usize << ($new_order)));
             assert($mr@.info.nr_page($order) == old($mr)@.info.nr_page($order) - 2);
             assert($mr@.info.nr_page($new_order) == old($mr)@.info.nr_page($new_order) + 1);
-        }
+        })
     };
 }
 
@@ -719,7 +726,7 @@ macro_rules! lemma_alloc_pfn_loop_pre {
     ($mr: ident, $perm: ident, $old_pfn: ident, $current_pfn: ident, $order: ident, $idx_: ident =>
         $prev_mem: ident,  $prev_id: ident, $prev_reserved: ident, $prev_head_info:ident,
         $mem: ident, $id: ident, $reserved: ident, $head_info: ident) => {
-        proof_decl!{
+        verus_proof_expr!({
             // prove the next_pfn is disjont with current_pfn.
             $mr.perms.borrow_mut().free.tracked_disjoint_pfn($order, $idx_ + 1, $order, $idx_);
 
@@ -730,7 +737,7 @@ macro_rules! lemma_alloc_pfn_loop_pre {
             // Get current mem and info perms and grant write to info perm.
             let tracked mut current_perm = $mr.perms.borrow_mut().free.tracked_remove($order, $idx_);
             lemma_free_page_pre!($mr, current_perm, $current_pfn => $mem, $reserved, $head_info, $id);
-        }
+        })
     }
 }
 
@@ -739,7 +746,7 @@ macro_rules! lemma_alloc_pfn_loop_post {
     ($mr: ident, $perm: ident, $old_pfn: ident, $current_pfn: ident, $order: ident, $idx_: ident, $prev_mem: ident, $prev_info_id: ident,
         $prev_reserved: ident, $prev_head_info: ident, $mem: ident, $info_id: ident, $reserved: ident,
         $head_info: ident) => {
-        proof_decl!{
+        verus_proof_expr!({
             // Insert the readonly share of info perm for prev free pages
             $prev_reserved.tracked_insert($old_pfn, $prev_head_info);
 
@@ -753,21 +760,23 @@ macro_rules! lemma_alloc_pfn_loop_post {
             // pages to avoid future change from inside and outside of MR.
             $reserved.tracked_insert($current_pfn, $head_info);
 
+            let tracked tmp_perm;
             revoke_info_write!($mr, $current_pfn, $order, $mem, $reserved, $info_id => tmp_perm);
             *$perm = tmp_perm;
             // Prove free list is still strictly wellformed.
             old($mr)@.free.lemma_wf_restrict_remove(&$mr.perms.borrow().free, $order, $idx_);
-        }
+        })
     }
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_free_page {
     ($mr: ident, $inperm: ident, $pfn: ident, $res: ident => $perm: ident) => {
-        proof_decl! {
+        verus_proof_expr!({
             // Prove the passed pages are valid.
             use_type_invariant(&$inperm);
-            let tracked AllocatedPagesPerm{mut $perm, mr_map} = $inperm;
+            let tracked AllocatedPagesPerm{perm, mr_map} = $inperm;
+            $perm = perm;
 
             // Prove the passed pages shares the same mapping and page info,
             // tracked inside the HeapMemoryRegion.
@@ -778,40 +787,43 @@ macro_rules! lemma_free_page {
             assert($mr.valid_pfn_order($pfn, $res.spec_order())) by {
                 mr_map.pg_params().lemma_reserved_pfn_count();
             }
-        }
+        })
     };
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_get_pfn {
     ($mr: ident, $vaddr: ident) => {
-        proof! {
+        verus_proof_expr!({
             use_type_invariant($vaddr);
             reveal(<LinearMap as SpecMemMapTr>::to_paddr);
             if $mr@.map().virt_start.offset() <= $vaddr.offset() < $mr@.map().virt_start.offset() + $mr@.map().size {
                 $mr@.map().lemma_get_pfn_get_virt($vaddr);
             }
-        }
+        })
     }
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_alloc_pages_info_pre {
     ($self: ident, $pfn: ident, $perm: ident => $mem: ident, $info: ident, $reserved: ident, $info_head: ident) => {
-        proof_decl! {
+        verus_proof_expr!({
             // Grant write access to the page info.
-            let tracked ($mem, mut $info) = $perm.tracked_take();
+            let tracked (mem, info) = $perm.tracked_take();
+            $mem = mem;
+            $info = info;
             $self.perms.borrow_mut().info.tracked_unshare_for_write(&mut $info);
-            let tracked mut $reserved = $info.tracked_expose();
-            let tracked mut $info_head = $reserved.tracked_remove($pfn);
-        }
+
+            $reserved = $info.tracked_expose();
+            $info_head = $reserved.tracked_remove($pfn);
+        })
     };
 }
 
 #[cfg(verus_keep_ghost_body)]
 macro_rules! lemma_alloc_pages_info_post {
     ($self: ident, $order: ident, $pfn: ident, $mem: ident, $info: ident, $reserved: ident, $info_head: ident, $ret_perm: ident) => {
-        proof!{
+        verus_proof_expr!({
             // Insert the readonly share of info perm into the tracked info perm
             $reserved.tracked_insert($pfn, $info_head);
             let tracked info = $self.perms.borrow_mut().info.tracked_insert_unit($order, $pfn, $info.id(), $reserved);
@@ -824,6 +836,6 @@ macro_rules! lemma_alloc_pages_info_post {
             // assert(pfn == self.spec_get_pfn(vaddr).unwrap()) by {
             reveal(<LinearMap as SpecMemMapTr>::to_paddr);
             // };
-        }
+        })
     }
 }

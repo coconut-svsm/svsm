@@ -89,6 +89,7 @@ pub open spec fn align_down_integer_ens<T>(val: T, align: T, ret: T) -> bool whe
     spec_align_down(val as int, align as int) == ret as int
 }
 
+#[verifier::prophetic]
 pub open spec fn align_down_requires<T>(args: (T, T)) -> bool where T: AlignDownSpec {
     let (val, align) = args;
     &&& forall|x: T| x.not_req()
@@ -96,6 +97,7 @@ pub open spec fn align_down_requires<T>(args: (T, T)) -> bool where T: AlignDown
     &&& forall|one| #[trigger] call_ensures(T::from, (1u8,), one) ==> align.sub_req(one)
 }
 
+#[verifier::prophetic]
 pub open spec fn align_down_ens<T>(args: (T, T), ret: T) -> bool where T: AlignDownSpec {
     let (val, align) = args;
     exists|one: T, mask: T, unmask: T|
@@ -107,6 +109,7 @@ pub open spec fn align_down_ens<T>(args: (T, T), ret: T) -> bool where T: AlignD
         }
 }
 
+#[verifier::prophetic]
 pub open spec fn align_up_requires<T>(args: (T, T)) -> bool where T: AlignUpSpec {
     let (val, align) = args;
     &&& align_down_requires(args)
@@ -117,6 +120,7 @@ pub open spec fn align_up_requires<T>(args: (T, T)) -> bool where T: AlignUpSpec
             ==> val.add_req(mask)
 }
 
+#[verifier::prophetic]
 pub open spec fn align_up_ens<T>(args: (T, T), ret: T) -> bool where T: AlignUpSpec {
     let (val, align) = args;
     exists|one: T, mask: T, unmask: T, tmpval: T|
@@ -129,6 +133,7 @@ pub open spec fn align_up_ens<T>(args: (T, T), ret: T) -> bool where T: AlignUpS
         }
 }
 
+#[verifier::prophetic]
 pub open spec fn is_aligned_requires<T>(args: (T, T)) -> bool where T: IsAlignedSpec {
     let (val, align) = args;
     &&& forall|one| #[trigger] call_ensures(T::from, (1u8,), one) ==> align.sub_req(one)
@@ -137,6 +142,7 @@ pub open spec fn is_aligned_requires<T>(args: (T, T)) -> bool where T: IsAligned
             ==> call_requires(T::bitand, (val, mask))
 }
 
+#[verifier::prophetic]
 pub open spec fn is_aligned_ens<T>(args: (T, T), ret: bool) -> bool where T: IsAlignedSpec {
     let (val, align) = args;
     exists|zero: T, one: T, mask: T, b: T|
