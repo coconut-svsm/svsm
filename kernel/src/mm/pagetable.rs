@@ -13,8 +13,8 @@ use crate::cpu::percpu::current_task;
 use crate::cpu::registers::RFlags;
 use crate::error::SvsmError;
 use crate::mm::{
-    PGTABLE_LVL3_IDX_PTE_SELFMAP, PGTABLE_LVL3_IDX_SHARED, PageBox, SVSM_PTE_BASE, phys_to_virt,
-    virt_to_phys,
+    PGTABLE_LVL3_IDX_GLOBAL_VMR, PGTABLE_LVL3_IDX_PERCPU, PGTABLE_LVL3_IDX_PTE_SELFMAP,
+    PGTABLE_LVL3_IDX_SHARED, PageBox, SVSM_PTE_BASE, phys_to_virt, virt_to_phys,
 };
 use crate::platform::SvsmPlatform;
 use crate::types::{PAGE_SIZE, PAGE_SIZE_1G, PAGE_SIZE_2M, PageSize};
@@ -100,6 +100,11 @@ fn initial_pgtable() -> &'static mut PageTable {
 /// for the shared portion of the virtual address space.
 pub fn new_pgtable() -> Result<PageBox<PageTable>, SvsmError> {
     initial_pgtable().clone_shared()
+}
+
+/// Attach the current CPU's subtree to a task's page table.
+pub(crate) fn populate_percpu_mappings(pgtable: &mut PageTable) {
+    pgtable.copy_entry(initial_pgtable(), PGTABLE_LVL3_IDX_PERCPU);
 }
 
 /// Number of entries in a page table (4KB/8B).
@@ -694,7 +699,8 @@ impl PageTable {
     /// Returns [`SvsmError`] if the page cannot be allocated.
     pub fn clone_shared(&self) -> Result<PageBox<PageTable>, SvsmError> {
         let mut pgtable = Self::allocate_new()?;
-        pgtable.root.entries[PGTABLE_LVL3_IDX_SHARED] = self.root.entries[PGTABLE_LVL3_IDX_SHARED];
+        pgtable.copy_entry(self, PGTABLE_LVL3_IDX_SHARED);
+        pgtable.copy_entry(self, PGTABLE_LVL3_IDX_GLOBAL_VMR);
         Ok(pgtable)
     }
 

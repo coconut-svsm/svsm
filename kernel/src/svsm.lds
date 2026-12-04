@@ -35,6 +35,10 @@ SECTIONS
 		KEEP(*(.percpu))
 		percpu_end = .;
 	}
+	/* Leave the upper half of the 64 KiB slot for guest mappings. */
+	ASSERT(SIZEOF(.percpu) > 0 && SIZEOF(.percpu) < 32 * 1024,
+	       ".percpu section must be nonempty and smaller than 32 KiB")
+	ASSERT(ALIGNOF(.percpu) <= 4096, ".percpu requires more than page alignment")
 	. = ALIGN(4096);
 	.ro_after_init : {
 		ro_after_init_start = .;

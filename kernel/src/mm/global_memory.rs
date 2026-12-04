@@ -8,12 +8,46 @@ use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::flush_tlb_global_sync_range;
 use crate::error::SvsmError;
 use crate::locking::SpinLock;
-use crate::mm::pagetable::PTEntryFlags;
 use crate::mm::pagetable::with_pgtable_mut;
+use crate::mm::pagetable::{PTEntryFlags, PageTable};
 use crate::mm::virtualrange::VirtualRange;
-use crate::mm::{SIZE_LEVEL1, SVSM_GLOBAL_MAPPING_BASE, SVSM_GLOBAL_MAPPING_END};
+use crate::mm::vm::{VMPhysMem, VMR, VMRMapping};
+use crate::mm::{
+    SIZE_LEVEL1, SVSM_GLOBAL_MAPPING_BASE, SVSM_GLOBAL_MAPPING_END, SVSM_GLOBAL_VMR_BASE,
+    SVSM_GLOBAL_VMR_END,
+};
 use crate::types::{PAGE_SHIFT, PAGE_SHIFT_2M, PAGE_SIZE, PAGE_SIZE_2M, PageSize};
+use crate::utils::immut_after_init::ImmutAfterInitCell;
 use crate::utils::{MemoryRegion, align_up};
+
+static GLOBAL_VMR: ImmutAfterInitCell<VMR> = ImmutAfterInitCell::uninit();
+
+/// Install the shared kernel VMR before cloning any other page-table roots.
+pub fn init_global_vmr(pgtable: &mut PageTable) -> Result<(), SvsmError> {
+    let vmr = VMR::new(
+        SVSM_GLOBAL_VMR_BASE,
+        SVSM_GLOBAL_VMR_END,
+        PTEntryFlags::GLOBAL,
+    )?;
+    // SAFETY: The range occupies a dedicated, top-level-aligned entry.
+    unsafe { vmr.initialize()? };
+    GLOBAL_VMR.init(vmr)?;
+    GLOBAL_VMR.populate(pgtable);
+    Ok(())
+}
+
+/// Map a nonempty, page-aligned physical region into the shared kernel VMR.
+pub(crate) fn map_global_phys(
+    region: MemoryRegion<PhysAddr>,
+    writable: bool,
+) -> Result<VMRMapping<&'static VMR>, SvsmError> {
+    if region.is_empty() || !region.start().is_page_aligned() || !region.end().is_page_aligned() {
+        return Err(SvsmError::InvalidAddress);
+    }
+
+    let mapping = VMPhysMem::new_mapping(region.start(), region.len(), writable);
+    VMRMapping::new(GLOBAL_VMR.try_get_inner()?, mapping)
+}
 
 struct GlobalRanges {
     range_4k: VirtualRange,
@@ -279,4 +313,26 @@ pub fn map_global_range_2m_shared(
     flags: PTEntryFlags,
 ) -> Result<GlobalRangeGuard, SvsmError> {
     map_global_range(pstart, size, flags, true, true)
+}
+
+#[cfg(all(test, test_in_svsm))]
+mod tests {
+    use super::*;
+    use crate::mm::pagetable::{new_pgtable, with_pgtable};
+    use crate::mm::{PageBox, virt_to_phys};
+
+    #[test]
+    fn shared_vmr_updates_existing_roots() {
+        let other_root = new_pgtable().unwrap();
+        let page = PageBox::<[u8; PAGE_SIZE]>::try_new_zeroed().unwrap();
+        let phys = virt_to_phys(page.vaddr());
+        let mapping = map_global_phys(MemoryRegion::new(phys, PAGE_SIZE), false).unwrap();
+        let addr = mapping.virt_addr();
+
+        assert_eq!(other_root.phys_addr(addr).unwrap(), phys);
+        assert_eq!(with_pgtable(|pt| pt.phys_addr(addr)).unwrap(), phys);
+        drop(mapping);
+        assert!(other_root.phys_addr(addr).is_err());
+        assert!(with_pgtable(|pt| pt.phys_addr(addr)).is_err());
+    }
 }

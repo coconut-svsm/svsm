@@ -23,7 +23,7 @@ use svsm::cpu::features::{Feature, cpu_has_feat};
 use svsm::cpu::gdt::GLOBAL_GDT;
 use svsm::cpu::idt::svsm::{early_idt_init, idt_init};
 use svsm::cpu::idt::{EARLY_IDT_ENTRIES, IDT, IdtEntry};
-use svsm::cpu::percpu::{PERCPU_AREAS, PerCpu, cpu_idle_loop, try_this_cpu};
+use svsm::cpu::percpu::{PERCPU_AREAS, cpu_idle_loop, try_current_cpu_index};
 use svsm::cpu::shadow_stack::initial_shadow_stack;
 use svsm::cpu::shadow_stack::{
     MODE_64BIT, S_CET, SCetFlags, set_cet_ss_enabled, shadow_stack_info,
@@ -47,14 +47,13 @@ use svsm::log_buffer::{install_early_logger, switch_to_log_buffer};
 use svsm::mm::FixedAddressMappingRange;
 use svsm::mm::PageBox;
 use svsm::mm::alloc::{free_multiple_pages, memory_info, print_memory_info, root_mem_init};
-use svsm::mm::global_memory::init_global_ranges;
+use svsm::mm::global_memory::{init_global_ranges, init_global_vmr};
 use svsm::mm::init_kernel_mapping_info;
 use svsm::mm::memory::init_memory_map;
 use svsm::mm::pagetable::PageTable;
 use svsm::mm::pagetable::paging_init;
 use svsm::mm::ro_after_init::make_ro_after_init;
 use svsm::mm::validate::init_valid_bitmap;
-use svsm::mm::virtualrange::virt_log_usage;
 #[cfg(feature = "persistence")]
 use svsm::persistence::{persistence_discover, persistence_init};
 use svsm::platform::PageValidateOp;
@@ -69,7 +68,9 @@ use svsm::protocols::uefivars::uefi_mm_protocol_init;
 use svsm::sev::secrets_page_mut;
 use svsm::svsm_paging::enumerate_early_boot_regions;
 use svsm::svsm_paging::invalidate_early_boot_memory;
-use svsm::task::{KernelThreadStartInfo, current_stack, schedule_init, start_kernel_task};
+use svsm::task::{
+    KernelThreadStartInfo, current_stack, schedule_init, setup_idle_task, start_kernel_task,
+};
 use svsm::types::PAGE_SIZE;
 use svsm::utils::MemoryRegion;
 use svsm::utils::ScopedMut;
@@ -362,38 +363,30 @@ unsafe fn svsm_start(
 
     // SAFETY: the current page table was was placed into the kernel heap as
     // part of the boot image and therefore it can be built into a PageBox.
-    let init_pgtable: PageBox<PageTable> = unsafe {
+    let mut init_pgtable: PageBox<PageTable> = unsafe {
         let page_table_ptr = (launch_info.kernel_page_table_vaddr as usize) as *mut PageTable;
         PageBox::from_raw(NonNull::new(page_table_ptr).unwrap())
     };
 
     init_global_ranges();
+    init_global_vmr(&mut init_pgtable).expect("Failed to initialize the shared kernel VMR");
 
     // SAFETY: this is the first CPU, so there can be no other dependencies
     // on multi-threaded access to the per-cpu areas.
     let percpu_shared = unsafe { PERCPU_AREAS.create_new(0) };
-    let bsp_percpu = PerCpu::alloc().expect("Failed to allocate BSP per-cpu data");
-
-    let (init_pgtable, context_switch_stack, init_shadow_stack, exception_stacks) = bsp_percpu
-        .setup(init_pgtable)
-        .expect("Failed to setup BSP per-cpu area");
     // SAFETY: the stack addresses were initialized during kernel entry and
     // are known to be correct at this point.
     let stack = unsafe {
         MemoryRegion::from_addresses(VirtAddr::from(bsp_stack), VirtAddr::from(bsp_stack_end))
     };
-    initialize_cpu(
-        CpuLaunch::new(
-            bsp_percpu,
-            percpu_shared,
-            init_pgtable,
-            context_switch_stack,
-            init_shadow_stack,
-            exception_stacks,
-            stack,
-        ),
-        platform,
-    )
+    // SAFETY: The BSP is running on the bootloader's root, which
+    // new_bsp populates with this CPU's fixed mappings.
+    unsafe {
+        initialize_cpu(
+            CpuLaunch::new_bsp(percpu_shared, init_pgtable, stack),
+            platform,
+        )
+    }
     .expect("Failed to initialize boot CPU");
 
     // SAFETY: the boot loader is trusted to allocate an appropriate virtual
@@ -411,9 +404,7 @@ unsafe fn svsm_start(
     // SAFETY: the pointer to the launch information is the correct start
     // parameter for the startup routine.
     let start_info = unsafe { KernelThreadStartInfo::new_unsafe(svsm_main, li as usize) };
-    bsp_percpu
-        .setup_bsp_idle_task(start_info)
-        .expect("Failed to allocate idle task for BSP");
+    setup_idle_task(start_info).expect("Failed to allocate idle task for BSP");
 
     platform
         .env_setup_late(debug_serial_port)
@@ -600,8 +591,6 @@ fn svsm_init(launch_info: &KernelLaunchInfo) {
     #[cfg(feature = "uefivars")]
     uefi_mm_protocol_init().expect("uefi mm protocol failed to initialize");
 
-    virt_log_usage();
-
     if let Err(e) = SVSM_PLATFORM.launch_fw(&boot_params) {
         panic!("Failed to launch FW: {e:?}");
     }
@@ -684,11 +673,8 @@ fn __panic(info: &PanicInfo<'_>) {
         secrets_page.clear_vmpck(3);
     }
 
-    if let Some(cpu) = try_this_cpu() {
-        log::error!(
-            "Panic on CPU[{}]! COCONUT-SVSM Version: {COCONUT_VERSION}",
-            cpu.get_cpu_index(),
-        );
+    if let Some(cpu_index) = try_current_cpu_index() {
+        log::error!("Panic on CPU[{cpu_index}]! COCONUT-SVSM Version: {COCONUT_VERSION}");
     } else {
         log::error!("Panic on CPU[?]! COCONUT-SVSM Version: {COCONUT_VERSION}");
     }

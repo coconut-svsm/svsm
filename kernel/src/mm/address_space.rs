@@ -5,6 +5,7 @@
 // Author: Joerg Roedel <jroedel@suse.de>
 
 use crate::address::{PhysAddr, VirtAddr};
+use crate::cpu::cpuset::MAX_CPUS;
 use crate::mm::pagetable::{PageFrame, PageTable};
 use crate::utils::immut_after_init::ImmutAfterInitCell;
 
@@ -181,6 +182,11 @@ pub const SVSM_GLOBAL_MAPPING_BASE: VirtAddr = SVSM_GLOBAL_BASE.const_add(256 * 
 /// Shared mappings region end
 pub const SVSM_GLOBAL_MAPPING_END: VirtAddr = SVSM_GLOBAL_MAPPING_BASE.const_add(SIZE_1G);
 
+/// Top-level index of the shared kernel VMR.
+pub const PGTABLE_LVL3_IDX_GLOBAL_VMR: usize = 509;
+pub const SVSM_GLOBAL_VMR_BASE: VirtAddr = virt_from_idx(PGTABLE_LVL3_IDX_GLOBAL_VMR);
+pub const SVSM_GLOBAL_VMR_END: VirtAddr = SVSM_GLOBAL_VMR_BASE.const_add(SIZE_LEVEL3);
+
 /// PerCPU mappings level 3 index
 pub const PGTABLE_LVL3_IDX_PERCPU: usize = 510;
 
@@ -189,12 +195,6 @@ pub const SVSM_PERCPU_BASE: VirtAddr = virt_from_idx(PGTABLE_LVL3_IDX_PERCPU);
 
 /// End Address of per-cpu memory region
 pub const SVSM_PERCPU_END: VirtAddr = SVSM_PERCPU_BASE.const_add(SIZE_LEVEL3);
-
-/// PerCPU CAA mappings
-pub const SVSM_PERCPU_CAA_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(2 * SIZE_LEVEL0);
-
-/// PerCPU VMSA mappings
-pub const SVSM_PERCPU_VMSA_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(4 * SIZE_LEVEL0);
 
 /// Region for PerCPU Stacks
 pub const SVSM_PERCPU_STACKS_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(SIZE_LEVEL1);
@@ -224,22 +224,29 @@ pub const SVSM_SHADOW_STACK_ISST_DF_BASE: VirtAddr =
 pub const SVSM_XSAVE_AREA_BASE: VirtAddr =
     SVSM_SHADOW_STACK_ISST_DF_BASE.const_add(STACK_TOTAL_SIZE);
 
-/// Base Address for temporary mappings - used by page-table guards
-pub const SVSM_PERCPU_TEMP_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(SIZE_LEVEL2);
+/// Number of live temporary mappings per CPU, by page size.
+pub const PERCPU_TEMP_SLOTS_2M: usize = 1;
+pub const PERCPU_TEMP_SLOTS_4K: usize = 2;
 
-// Below is space for 512 temporary 4k mappings and 511 temporary 2M mappings
+// Each slot is followed by an unmapped guard of the same size.
+pub const SVSM_PERCPU_TEMP_BASE_2M: VirtAddr = SVSM_PERCPU_BASE.const_add(SIZE_LEVEL2);
+pub const SVSM_PERCPU_TEMP_SIZE_2M: usize = MAX_CPUS * PERCPU_TEMP_SLOTS_2M * 2 * PAGE_SIZE_2M;
+pub const SVSM_PERCPU_TEMP_BASE_4K: VirtAddr =
+    SVSM_PERCPU_TEMP_BASE_2M.const_add(SVSM_PERCPU_TEMP_SIZE_2M);
+pub const SVSM_PERCPU_TEMP_SIZE_4K: usize = MAX_CPUS * PERCPU_TEMP_SLOTS_4K * 2 * PAGE_SIZE;
 
-/// Start and End for PAGE_SIZEed temporary mappings
-pub const SVSM_PERCPU_TEMP_BASE_4K: VirtAddr = SVSM_PERCPU_TEMP_BASE;
-pub const SVSM_PERCPU_TEMP_END_4K: VirtAddr = SVSM_PERCPU_TEMP_BASE_4K.const_add(SIZE_LEVEL1);
-pub const SVSM_PERCPU_TEMP_SIZE_4K: usize = SIZE_LEVEL1;
-
-/// Start and End for PAGE_SIZEed temporary mappings
-pub const SVSM_PERCPU_TEMP_BASE_2M: VirtAddr = SVSM_PERCPU_TEMP_BASE.const_add(SIZE_LEVEL1);
-pub const SVSM_PERCPU_TEMP_END_2M: VirtAddr = SVSM_PERCPU_TEMP_BASE.const_add(SIZE_LEVEL2);
-pub const SVSM_PERCPU_TEMP_SIZE_2M: usize = SVSM_PERCPU_TEMP_END_2M
-    .const_sub(SVSM_PERCPU_TEMP_BASE_2M.as_usize())
-    .as_usize();
+const _: () = {
+    assert!(PERCPU_TEMP_SLOTS_2M > 0);
+    assert!(PERCPU_TEMP_SLOTS_4K > 0);
+    assert!(SVSM_PERCPU_TEMP_BASE_2M.as_usize() % PAGE_SIZE_2M == 0);
+    assert!(SVSM_PERCPU_TEMP_BASE_4K.as_usize() % PAGE_SIZE == 0);
+    assert!(
+        SVSM_PERCPU_TEMP_BASE_4K
+            .const_add(SVSM_PERCPU_TEMP_SIZE_4K)
+            .as_usize()
+            <= SVSM_PERCPU_END.as_usize()
+    );
+};
 
 /// Task mappings level 3 index
 pub const PGTABLE_LVL3_IDX_PERTASK: usize = 508;
