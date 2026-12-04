@@ -33,7 +33,9 @@ use crate::mm::pagetable::{
     PTEntryFlags, PageTable, init_percpu_pgtable, load_initial_pgtable, with_pgtable_mut,
 };
 use crate::mm::virtualrange::{init_vrange_2m, init_vrange_4k};
-use crate::mm::vm::{Mapping, VMKernelStack, VMPhysMem, VMR, VMRMapping, VMReserved};
+use crate::mm::vm::{
+    Mapping, VMKernelStack, VMPhysMem, VMR, VMRMapping, VMReserved, VirtualMapping,
+};
 use crate::mm::{
     PageBox, SVSM_CONTEXT_SWITCH_SHADOW_STACK, SVSM_CONTEXT_SWITCH_STACK, SVSM_PERCPU_BASE,
     SVSM_PERCPU_CAA_BASE, SVSM_PERCPU_END, SVSM_PERCPU_TEMP_BASE_2M, SVSM_PERCPU_TEMP_BASE_4K,
@@ -401,6 +403,8 @@ pub struct ExceptionStacks {
 pub struct PerCpuSetup {
     pub pgtable: PageBox<PageTable>,
     pub context_switch_stack: VirtAddr,
+    /// Physical address of the topmost page of the context switch stack.
+    pub context_switch_stack_page: PhysAddr,
     pub init_shadow_stack: Option<VirtAddr>,
     pub exception_stacks: ExceptionStacks,
 }
@@ -447,13 +451,18 @@ impl PerCpu {
         Ok(())
     }
 
-    fn allocate_stack(&self, base: VirtAddr) -> Result<VirtAddr, SvsmError> {
+    /// Allocates a kernel stack at `base`, returning the virtual address of
+    /// its top and the physical address of its topmost page.
+    fn allocate_stack(&self, base: VirtAddr) -> Result<(VirtAddr, PhysAddr), SvsmError> {
         let stack = VMKernelStack::new()?;
         let top_of_stack = (base + stack.top_of_stack()).align_down(16);
+        let top_page = stack
+            .map(stack.top_of_stack() - PAGE_SIZE)
+            .ok_or(SvsmError::Mem)?;
 
         self.vm_range.insert_at(base, Arc::new(stack))?;
 
-        Ok(top_of_stack)
+        Ok((top_of_stack, top_page))
     }
 
     fn allocate_shadow_stack(
@@ -473,7 +482,7 @@ impl PerCpu {
         self.allocate_shadow_stack(SVSM_SHADOW_STACKS_INIT_TASK, ShadowStackInit::Init)
     }
 
-    fn allocate_context_switch_stack(&self) -> Result<VirtAddr, SvsmError> {
+    fn allocate_context_switch_stack(&self) -> Result<(VirtAddr, PhysAddr), SvsmError> {
         self.allocate_stack(SVSM_CONTEXT_SWITCH_STACK)
     }
 
@@ -487,6 +496,7 @@ impl PerCpu {
 
     fn allocate_ist_stacks(&self) -> Result<VirtAddr, SvsmError> {
         self.allocate_stack(SVSM_STACK_IST_DF_BASE)
+            .map(|(top_of_stack, _)| top_of_stack)
     }
 
     fn allocate_isst_shadow_stacks(&self) -> Result<VirtAddr, SvsmError> {
@@ -538,7 +548,8 @@ impl PerCpu {
             .transpose()?;
 
         // Allocate per-cpu context switch stack
-        let context_switch_stack = self.allocate_context_switch_stack()?;
+        let (context_switch_stack, context_switch_stack_page) =
+            self.allocate_context_switch_stack()?;
 
         if cpu_has_feat(Feature::CetSS) {
             self.allocate_context_switch_shadow_stack()?;
@@ -556,6 +567,7 @@ impl PerCpu {
         Ok(PerCpuSetup {
             pgtable,
             context_switch_stack,
+            context_switch_stack_page,
             init_shadow_stack,
             exception_stacks: ExceptionStacks {
                 double_fault,

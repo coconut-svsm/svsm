@@ -75,6 +75,7 @@ fn start_cpu(
     let PerCpuSetup {
         pgtable,
         context_switch_stack,
+        context_switch_stack_page,
         init_shadow_stack,
         exception_stacks,
     } = percpu.setup(pgtable)?;
@@ -82,7 +83,8 @@ fn start_cpu(
     let stack_slot = context_switch_stack
         .checked_sub(size_of::<*mut CpuLaunch>())
         .unwrap();
-    let stack_slot_paddr = pgtable.phys_addr(stack_slot)?;
+    // The stack slot lies in the topmost page of the stack.
+    let stack_slot_paddr = context_switch_stack_page + stack_slot.page_offset();
     let stack_slot_vaddr = phys_to_virt(stack_slot_paddr);
     let mut launch = Box::new(CpuLaunch::new_application(
         percpu,
