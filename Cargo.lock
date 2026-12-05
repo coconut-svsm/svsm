@@ -2391,6 +2391,7 @@ dependencies = [
  "arbitrary",
  "libfuzzer-sys",
  "svsm",
+ "syscall",
 ]
 
 [[package]]

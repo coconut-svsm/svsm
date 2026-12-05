@@ -25,6 +25,9 @@ fn main() -> u32 {
 mod fd;
 
 #[cfg(test)]
+mod files;
+
+#[cfg(test)]
 mod sys;
 
 #[cfg(test)]

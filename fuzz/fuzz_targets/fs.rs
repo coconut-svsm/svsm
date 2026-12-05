@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use svsm::fs::FileHandle;
 use svsm::fs::{TestFileSystemGuard, create, create_all, list_dir, mkdir, open_rw, unlink};
 use svsm::mm::alloc::TestRootMem;
+use syscall::SeekMode;
 
 const ROOT_MEM_SIZE: usize = 0x10000;
 const MAX_READ_SIZE: usize = 4096 * 8;
@@ -189,7 +190,7 @@ fuzz_target!(|actions: Vec<FsAction<'_>>| {
 
                 // Reset the buffer and the file position
                 buf.fill(POISON_BYTE);
-                file.fd.seek_abs(start_pos);
+                file.fd.seek(SeekMode::Absolute, start_pos as i64).unwrap();
 
                 // Read back the bytes and sanity check them
                 assert!(num <= len);
@@ -204,7 +205,7 @@ fuzz_target!(|actions: Vec<FsAction<'_>>| {
             }
             FsAction::Seek(idx, pos) => {
                 if let Some(file) = get_item(&files, *idx) {
-                    file.fd.seek_abs(*pos);
+                    let _ = file.fd.seek(SeekMode::Absolute, *pos as i64);
                 }
             }
             FsAction::Truncate(idx, off) => {
