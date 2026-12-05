@@ -110,6 +110,7 @@ $(OPENSSL_MAKEFILE):
 			no-autoload-config \
 			no-bf \
 			no-blake2 \
+			no-camellia \
 			no-capieng \
 			no-cast \
 			no-chacha \

@@ -53,7 +53,7 @@
 #define CC_ClearControl               CC_YES
 #define CC_ClockRateAdjust            CC_YES
 #define CC_ClockSet                   CC_YES
-#define CC_Commit                     (CC_YES && ALG_ECC)
+#define CC_Commit                     CC_NO
 #define CC_ContextLoad                CC_YES
 #define CC_ContextSave                CC_YES
 #define CC_Create                     CC_YES
@@ -62,12 +62,12 @@
 #define CC_DictionaryAttackLockReset  CC_YES
 #define CC_DictionaryAttackParameters CC_YES
 #define CC_Duplicate                  CC_YES
-#define CC_ECC_Decrypt                (CC_YES && ALG_ECC)
-#define CC_ECC_Encrypt                (CC_YES && ALG_ECC)
+#define CC_ECC_Decrypt                CC_NO
+#define CC_ECC_Encrypt                CC_NO
 #define CC_ECC_Parameters             (CC_YES && ALG_ECC)
 #define CC_ECDH_KeyGen                (CC_YES && ALG_ECC)
 #define CC_ECDH_ZGen                  (CC_YES && ALG_ECC)
-#define CC_EC_Ephemeral               (CC_YES && ALG_ECC)
+#define CC_EC_Ephemeral               CC_NO
 #define CC_EncryptDecrypt             CC_YES
 #define CC_EncryptDecrypt2            CC_YES
 #define CC_EventSequenceComplete      CC_YES
@@ -159,7 +159,7 @@
 #define CC_TestParms                  CC_YES
 #define CC_Unseal                     CC_YES
 #define CC_VerifySignature            CC_YES
-#define CC_ZGen_2Phase                (CC_YES && ALG_ECC)
+#define CC_ZGen_2Phase                CC_NO
 #define CC_NV_DefineSpace2            CC_YES
 #define CC_NV_ReadPublic2             CC_YES
 #define CC_SetCapability              CC_NO
