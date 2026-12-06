@@ -219,22 +219,38 @@ impl FileHandle {
     /// be after the end of the file. Reading there returns no data, and
     /// writing extends the file with zeros.
     ///
+    /// The file has no holes: all of it is data, followed by a hole at the
+    /// end. So [`SeekMode::Data`] keeps the offset, [`SeekMode::Hole`] moves it
+    /// to the end, and both fail if the offset is not inside the file.
+    ///
     /// # Arguments
     ///
-    /// - `mode`: base the offset is added to.
-    /// - `offset`: signed value to add to the base.
+    /// - `mode`: base the offset is added to, or what to look for.
+    /// - `offset`: signed value to add to the base, or where to start looking.
     ///
     /// # Returns
     ///
-    /// The new file offset, or an error if it would be negative or too large.
+    /// The new file offset, or an error if it would be negative or too large,
+    /// or is not inside the file for [`SeekMode::Data`] and [`SeekMode::Hole`].
     pub fn seek(&self, mode: SeekMode, offset: i64) -> Result<usize, SvsmError> {
         let mut current = self.current.lock();
-        let base = match mode {
-            SeekMode::Absolute => 0,
-            SeekMode::Relative => *current,
-            SeekMode::End => self.file.size(),
+        let pos = match mode {
+            SeekMode::Absolute => seek_target(0, offset)?,
+            SeekMode::Relative => seek_target(*current, offset)?,
+            SeekMode::End => seek_target(self.file.size(), offset)?,
+            SeekMode::Data | SeekMode::Hole => {
+                let size = self.file.size();
+                let pos = usize::try_from(offset)
+                    .ok()
+                    .filter(|pos| *pos < size)
+                    .ok_or(SvsmError::FileSystem(FsError::out_of_range()))?;
+                if matches!(mode, SeekMode::Hole) {
+                    size
+                } else {
+                    pos
+                }
+            }
         };
-        let pos = seek_target(base, offset)?;
         *current = pos;
         Ok(pos)
     }

@@ -109,6 +109,7 @@ syscall_errors! {
     EPERM = -1,
     ENOENT = -2,
     EIO = -5,
+    ENXIO = -6,
     EBADF = -9,
     ENOMEM = -12,
     EFAULT = -14,

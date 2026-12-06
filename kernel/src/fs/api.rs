@@ -40,6 +40,8 @@ pub enum FsError {
     NotEmpty,
     IsFile,
     IsDir,
+    /// The offset is not inside the file.
+    OutOfRange,
     PackIt(PackItError),
 }
 
@@ -84,6 +86,7 @@ impl FsError {
     impl_fs_err!(not_empty, NotEmpty);
     impl_fs_err!(is_dir, IsDir);
     impl_fs_err!(is_file, IsFile);
+    impl_fs_err!(out_of_range, OutOfRange);
 }
 
 /// Represents file operations

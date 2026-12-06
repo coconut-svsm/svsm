@@ -68,7 +68,8 @@ fn err(error: SysCallError) -> i64 {
 
 /// Checks that seeking follows Linux: the offset is signed and added to the
 /// start, the current position or the end of the file, a negative result is
-/// an error, and the position can be after the end of the file.
+/// an error, and the position can be after the end of the file. SEEK_DATA and
+/// SEEK_HOLE find the data and the hole at the end of the file.
 #[test]
 #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
 fn test_seek() {
@@ -103,6 +104,18 @@ fn test_seek() {
     assert_eq!(seek(&file, 8, SeekMode::Absolute), Ok(8));
     assert_eq!(read(&file, &mut buf), Ok(13));
     assert_eq!(&buf[..13], b"89\0\0\0\0\0\0\0\0\0\0x");
+
+    // A file has no holes: data is anywhere inside it, and the only hole is at
+    // its end. Outside the file there is neither.
+    assert_eq!(seek(&file, 0, SeekMode::Data), Ok(0));
+    assert_eq!(seek(&file, 12, SeekMode::Data), Ok(12));
+    assert_eq!(seek(&file, 0, SeekMode::Hole), Ok(21));
+    assert_eq!(seek(&file, 20, SeekMode::Hole), Ok(21));
+    assert_eq!(seek(&file, 3, SeekMode::Absolute), Ok(3));
+    assert_eq!(seek(&file, 21, SeekMode::Data), Err(SysCallError::ENXIO));
+    assert_eq!(seek(&file, 21, SeekMode::Hole), Err(SysCallError::ENXIO));
+    assert_eq!(seek(&file, -1, SeekMode::Data), Err(SysCallError::ENXIO));
+    assert_eq!(seek(&file, 0, SeekMode::Relative), Ok(3));
 
     // The size of a file is limited, so a write far after its end fails.
     assert_eq!(seek(&file, 1 << 40, SeekMode::Absolute), Ok(1 << 40));
@@ -628,6 +641,8 @@ fn test_readdir() {
     }
     // The end of a directory has no meaning.
     assert_eq!(seek(&handle, 0, SeekMode::End), Err(SysCallError::EINVAL));
+    assert_eq!(seek(&handle, 0, SeekMode::Data), Err(SysCallError::EINVAL));
+    assert_eq!(seek(&handle, 0, SeekMode::Hole), Err(SysCallError::EINVAL));
     drop(handle);
 
     unlink(c"/test_readdir/a").unwrap();

@@ -214,6 +214,7 @@ impl From<SvsmError> for SysCallError {
                 FsError::NotEmpty => SysCallError::ENOTEMPTY,
                 FsError::IsFile => SysCallError::ENOTDIR,
                 FsError::IsDir => SysCallError::EISDIR,
+                FsError::OutOfRange => SysCallError::ENXIO,
                 FsError::PackIt(_) => SysCallError::EIO,
             },
 

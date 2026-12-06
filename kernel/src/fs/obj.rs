@@ -85,8 +85,10 @@ impl FsObj {
                 let base = match mode {
                     SeekMode::Absolute => 0,
                     SeekMode::Relative => *next,
-                    // The end of a directory has no meaning.
-                    SeekMode::End => return Err(SvsmError::FileSystem(FsError::inval())),
+                    // The end, data and holes of a directory have no meaning.
+                    SeekMode::End | SeekMode::Data | SeekMode::Hole => {
+                        return Err(SvsmError::FileSystem(FsError::inval()));
+                    }
                 };
                 *next = seek_target(base, offset)?;
                 Ok(*next)
@@ -250,6 +252,8 @@ mod tests {
         assert_eq!(obj.seek(SeekMode::Absolute, 0).unwrap(), 0);
         assert!(obj.seek(SeekMode::Relative, -1).is_err());
         assert!(obj.seek(SeekMode::End, 0).is_err());
+        assert!(obj.seek(SeekMode::Data, 0).is_err());
+        assert!(obj.seek(SeekMode::Hole, 0).is_err());
         assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 0);
 
         // Cleanup

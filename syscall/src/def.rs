@@ -101,6 +101,10 @@ pub enum SeekMode {
     Relative = 1,
     /// File position relative to EOF
     End = 2,
+    /// Next position with data at or after the offset
+    Data = 3,
+    /// Next hole at or after the offset
+    Hole = 4,
 }
 
 impl From<SeekMode> for usize {
@@ -119,6 +123,10 @@ impl TryFrom<usize> for SeekMode {
             Ok(SeekMode::Relative)
         } else if value == SeekMode::End.into() {
             Ok(SeekMode::End)
+        } else if value == SeekMode::Data.into() {
+            Ok(SeekMode::Data)
+        } else if value == SeekMode::Hole.into() {
+            Ok(SeekMode::Hole)
         } else {
             Err(())
         }
