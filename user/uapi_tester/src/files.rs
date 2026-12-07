@@ -9,10 +9,10 @@
 use super::sys::{sys1, sys3, sys4};
 use core::ffi::CStr;
 use userlib::{
-    AT_FDCWD, AT_REMOVEDIR, DT_DIR, DT_REG, DirEnt, FileFlags, FileModes, FileType, O_ACCMODE,
-    O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, PATH_MAX,
-    SeekMode, SysCallError, SysNo, mkdir, open, opendir, read, readdir, rmdir, seek, truncate,
-    unlink, write,
+    AT_FDCWD, AT_REMOVEDIR, DT_DIR, DT_REG, DirEnt, FileFlags, FileModes, FileType, FsObjHandle,
+    O_ACCMODE, O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
+    PATH_MAX, SeekMode, SysCallError, SysNo, mkdir, open, opendir, read, readdir, rmdir, seek,
+    truncate, unlink, write,
 };
 
 /// Returns the result of a system call as the value in rax: the return value,
@@ -648,6 +648,47 @@ fn test_readdir() {
     unlink(c"/test_readdir/a").unwrap();
     unlink(c"/test_readdir/b").unwrap();
     rmdir(c"/test_readdir/sub").unwrap();
+    rmdir(dir).unwrap();
+}
+
+/// Lists a directory from its position to its end, and returns which of the
+/// names were listed.
+fn listed<const N: usize>(handle: &FsObjHandle, names: [&[u8]; N]) -> [bool; N] {
+    let mut seen = [false; N];
+    let mut entries = [DirEnt::default(); 4];
+    loop {
+        let n = readdir(handle, &mut entries).unwrap();
+        if n == 0 {
+            return seen;
+        }
+        for entry in &entries[..n] {
+            let name = CStr::from_bytes_until_nul(&entry.file_name).unwrap();
+            for (seen, wanted) in seen.iter_mut().zip(names) {
+                *seen |= name.to_bytes() == wanted;
+            }
+        }
+    }
+}
+
+/// Checks that seeking to the start of a directory lists the entries created
+/// and removed since it was opened, which rewinddir() needs.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_readdir_rewind() {
+    let dir = c"/test_readdir_rewind";
+    mkdir(dir).unwrap();
+    create_file(c"/test_readdir_rewind/old");
+
+    let handle = opendir(dir).unwrap();
+    assert_eq!(listed(&handle, [b"old", b"new"]), [true, false]);
+
+    create_file(c"/test_readdir_rewind/new");
+    unlink(c"/test_readdir_rewind/old").unwrap();
+    assert_eq!(seek(&handle, 0, SeekMode::Absolute), Ok(0));
+    assert_eq!(listed(&handle, [b"old", b"new"]), [false, true]);
+    drop(handle);
+
+    unlink(c"/test_readdir_rewind/new").unwrap();
     rmdir(dir).unwrap();
 }
 

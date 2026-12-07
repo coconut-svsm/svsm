@@ -226,7 +226,7 @@ pub fn sys_readdir(obj_id: u32, dirp: usize, count: u32) -> Result<u64, SysCallE
             };
             let entry = match dir.lookup_entry(name) {
                 Ok(entry) => entry,
-                // The entry was removed since the directory was opened.
+                // The entry was removed since the directory was listed.
                 Err(SvsmError::FileSystem(FsError::FileNotFound)) => {
                     pos += 1;
                     continue;

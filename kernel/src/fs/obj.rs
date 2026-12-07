@@ -20,7 +20,8 @@ use syscall::SeekMode;
 /// under one lock.
 #[derive(Debug)]
 pub struct DirListing {
-    /// The names of the entries, listed when the object is created
+    /// The names of the entries, listed when the object is created and when
+    /// the position goes back to the start
     pub list: Vec<FileName>,
     /// The position of the entry that is listed next
     pub next: usize,
@@ -89,6 +90,8 @@ impl FsObj {
     /// The offset of a directory is the position of the next entry. It can be
     /// set to the start of the directory or relative to the current
     /// position, also after the last entry, where no entries are listed.
+    /// Going back to the start lists the entries again, so that the entries
+    /// created and removed since are seen, which `rewinddir()` needs.
     pub fn seek(&self, mode: SeekMode, offset: i64) -> Result<usize, SvsmError> {
         match &self.entry {
             FsObjEntry::File(fh) => fh.seek(mode, offset),
@@ -102,8 +105,12 @@ impl FsObj {
                         return Err(SvsmError::FileSystem(FsError::inval()));
                     }
                 };
-                listing.next = seek_target(base, offset)?;
-                Ok(listing.next)
+                let pos = seek_target(base, offset)?;
+                if pos == 0 {
+                    listing.list = dh.dir.list();
+                }
+                listing.next = pos;
+                Ok(pos)
             }
         }
     }
@@ -280,12 +287,24 @@ mod tests {
         assert_eq!(name, "file1");
         dir.lookup_entry(&name).unwrap_err();
 
+        // Seeking elsewhere keeps the listing, going back to the start lists
+        // the entries again.
+        create("fsobj_dir/file3").unwrap();
+        assert_eq!(obj.seek(SeekMode::Absolute, 1).unwrap(), 1);
+        assert_eq!(name_at(0).unwrap(), "file1");
+        assert!(name_at(2).is_none());
+        assert_eq!(obj.seek(SeekMode::Relative, -1).unwrap(), 0);
+        assert_eq!(name_at(0).unwrap(), "file2");
+        assert_eq!(name_at(1).unwrap(), "file3");
+        assert!(name_at(2).is_none());
+
         // Files have no position.
         let file = FsObj::new_file(open_rw("fsobj_dir/file2").unwrap());
         file.with_dir_listing(|_| ()).unwrap_err();
 
         // Cleanup
         unlink("fsobj_dir/file2").unwrap();
+        unlink("fsobj_dir/file3").unwrap();
         rmdir("fsobj_dir").unwrap();
     }
 }
