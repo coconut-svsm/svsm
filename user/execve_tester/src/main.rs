@@ -115,6 +115,16 @@ fn test_elf(entry: u64, interp: bool) -> [u8; 0x200] {
     buf
 }
 
+/// Returns the FS base of the task.
+fn fs_base() -> u64 {
+    let mut base = u64::MAX;
+    assert_eq!(
+        sys3(SysNo::ArchPrctl, ARCH_GET_FS, &raw mut base as u64, 0),
+        Ok(0)
+    );
+    base
+}
+
 fn first_run() -> u32 {
     log::info!("Checking execve() errors");
     assert_eq!(exec_err(c"/execve_tester.none"), SysCallError::ENOENT);
@@ -214,6 +224,13 @@ fn first_run() -> u32 {
     let fd = CStr::from_bytes_with_nul(&fd).unwrap();
     mem::forget(file);
 
+    // A thread pointer, which the new program does not inherit.
+    static TCB: u64 = 0;
+    assert_eq!(
+        sys3(SysNo::ArchPrctl, ARCH_SET_FS, &raw const TCB as u64, 0),
+        Ok(0)
+    );
+
     log::info!("Executing {PROGRAM:?} with arguments");
     STATE.store(1, Ordering::Relaxed);
     let argv = [c"execve_tester", SECOND, fd].map(CStr::as_ptr);
@@ -228,6 +245,7 @@ fn first_run() -> u32 {
 fn second_run(fd: &CStr) -> u32 {
     log::info!("Checking the state after execve()");
     assert_eq!(STATE.load(Ordering::Relaxed), 0);
+    assert_eq!(fs_base(), 0);
 
     // The running binary cannot be written.
     assert_eq!(

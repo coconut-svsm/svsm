@@ -341,8 +341,9 @@ enum ExecError {
 }
 
 /// Replaces the program of the current task with a user-mode ELF binary.
-/// The task keeps its other resources, like its objects. The FPU state is
-/// reset, and the task is named after the binary, like for a new task.
+/// The task keeps its other resources, like its objects. The FS base and the
+/// FPU state are reset, and the task is named after the binary, like for a
+/// new task.
 ///
 /// Only a task with a single user thread is supported.
 ///
@@ -394,6 +395,11 @@ fn replace_program(
     let (entry, sp) = task
         .munmap_user_all()
         .and_then(|()| load_elf(&file.fh, &elf))
+        .and_then(|start| {
+            // The new program starts without a thread pointer.
+            task.set_fs_base(VirtAddr::null())?;
+            Ok(start)
+        })
         .map_err(|err| {
             log::error!("Failed to load ELF binary {path}: {err:?}");
             ExecError::Fatal
