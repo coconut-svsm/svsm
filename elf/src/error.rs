@@ -49,6 +49,9 @@ pub enum ElfError {
     UnalignedSegmentAddress,
     LoadSegmentConflict,
     DynamicPhdrConflict,
+    /// The program needs an interpreter (`PT_INTERP`), such as a dynamic
+    /// linker, which the loader does not support
+    UnsupportedInterpreter,
 
     UnterminatedDynamicSection,
     DynamicFieldConflict,
@@ -128,6 +131,9 @@ impl fmt::Display for ElfError {
             }
             Self::LoadSegmentConflict => {
                 write!(f, "ELF PT_LOAD segment conflict")
+            }
+            Self::UnsupportedInterpreter => {
+                write!(f, "ELF PT_INTERP interpreter not supported")
             }
             Self::DynamicPhdrConflict => {
                 write!(f, "multiple ELF PT_DYNAMIC program headers")

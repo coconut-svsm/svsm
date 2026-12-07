@@ -25,7 +25,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use cocoon_tpm_crypto::{EmptyCryptoIoSlices, rng::RngCore};
 use cocoon_tpm_utils_common::io_slices::{self, IoSlicesIterCommon as _};
-use elf::{Elf64File, Elf64PhdrFlags};
+use elf::{Elf64File, Elf64Phdr, Elf64PhdrFlags};
 use syscall::{
     AT_EGID, AT_ENTRY, AT_EUID, AT_GID, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM, AT_SECURE, AT_UID,
 };
@@ -158,6 +158,12 @@ fn prepare_elf<'a>(
     // long as the slice.
     let buf = unsafe { binary.to_slice::<u8>(len) };
     let elf = Elf64File::read(buf).map_err(SvsmError::Elf)?;
+
+    // The SVSM has no dynamic linker, so a program that needs one cannot
+    // run. Linux would load the interpreter instead.
+    if (0..elf.elf_hdr.e_phnum).any(|i| elf.read_phdr(i).p_type == Elf64Phdr::PT_INTERP) {
+        return Err(SvsmError::Elf(elf::ElfError::UnsupportedInterpreter));
+    }
 
     let alloc_info = elf.image_load_vaddr_alloc_info();
     let virt_base = alloc_info.range.vaddr_begin;
