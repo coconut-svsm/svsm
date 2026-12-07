@@ -4,16 +4,27 @@
 //
 // Author: Joerg Roedel <jroedel@suse.de>
 
-use super::obj::obj_close;
+extern crate alloc;
+
+use super::obj::{ObjHandle, obj_add, obj_close, obj_get};
 use crate::address::VirtAddr;
 use crate::cpu::percpu::current_task;
-use crate::fs::find_dir;
-use crate::mm::guestmem::UserPtr;
+use crate::error::SvsmError;
+use crate::fs::{
+    DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, create_file_root, find_dir,
+    lookup_root, mkdir_root, rmdir_root, unlink_root,
+};
+use crate::mm::guestmem::{UserPtr, copy_to_user};
 use crate::task::TaskExitStatus;
 use crate::task::exec_user;
 use crate::task::terminate;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec;
 use core::ffi::c_char;
-use syscall::SysCallError;
+use syscall::SysCallError::*;
+use syscall::*;
+use zerocopy::IntoBytes;
 
 pub fn sys_exit(exit_code: u32) -> ! {
     // Like on Linux, only the low 8 bits of the exit code are kept.
@@ -39,5 +50,270 @@ pub fn sys_exec(file: usize, root: usize, _flags: usize) -> Result<u64, SysCallE
 
 pub fn sys_close(obj_id: u32) -> Result<u64, SysCallError> {
     obj_close(obj_id.into())?;
+    Ok(0)
+}
+
+/// Reads a path passed by user mode.
+fn user_path(path: usize) -> Result<String, SysCallError> {
+    let path = UserPtr::<c_char>::new(VirtAddr::from(path))?.read_c_string()?;
+
+    // Like on Linux, an empty path does not refer to anything.
+    if path.is_empty() {
+        return Err(ENOENT);
+    }
+    Ok(path)
+}
+
+/// Returns the directory a path passed to an `*at()` system call is
+/// resolved from.
+///
+/// Absolute paths and relative paths with `AT_FDCWD` are resolved from the
+/// root directory of the task, which is also its working directory. Other
+/// relative paths are resolved from the directory `dirfd` refers to.
+fn base_dir(dirfd: i32, path: &str) -> Result<Arc<dyn Directory>, SysCallError> {
+    if path.starts_with('/') || dirfd == AT_FDCWD {
+        return Ok(current_task().rootdir());
+    }
+
+    // A negative descriptor is not open.
+    let id = u32::try_from(dirfd).map_err(|_| EBADF)?;
+    let obj = obj_get(ObjHandle::new(id))?;
+    obj.as_fs().and_then(FsObj::directory).ok_or(ENOTDIR)
+}
+
+pub fn sys_open(dirfd: i32, path: usize, flags: u32, _mode: u32) -> Result<u64, SysCallError> {
+    // O_PATH descriptors are not supported.
+    if flags & O_PATH != 0 {
+        return Err(EINVAL);
+    }
+    let path = user_path(path)?;
+    let base = base_dir(dirfd, &path)?;
+    // The access mode 3 is for descriptors that are used for neither reading
+    // nor writing, like Linux does.
+    let (read, write) = match flags & O_ACCMODE {
+        O_RDONLY => (true, false),
+        O_WRONLY => (false, true),
+        O_RDWR => (true, true),
+        _ => (false, false),
+    };
+    let create = flags & O_CREAT != 0;
+
+    // A directory is not created by opening it.
+    if create && flags & O_DIRECTORY != 0 {
+        return Err(EINVAL);
+    }
+    // Like on Linux, a path that ends with a slash refers to a directory.
+    let dir_only = flags & O_DIRECTORY != 0 || path.ends_with('/');
+
+    let entry = match lookup_root(base.clone(), &path) {
+        // Neither can a directory be created by opening it, nor can a file
+        // be named like a directory.
+        Ok(_) | Err(SvsmError::FileSystem(FsError::FileNotFound)) if create && dir_only => {
+            return Err(EISDIR);
+        }
+        Ok(_) if create && flags & O_EXCL != 0 => return Err(EEXIST),
+        Ok(entry) => entry,
+        Err(SvsmError::FileSystem(FsError::FileNotFound)) if create => {
+            match create_file_root(base.clone(), &path) {
+                Ok(file) => DirEntry::File(file),
+                // Another task created the file after the lookup, which
+                // O_CREAT without O_EXCL does not mind.
+                Err(SvsmError::FileSystem(FsError::FileExists)) if flags & O_EXCL == 0 => {
+                    lookup_root(base, &path)?
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let obj = match entry {
+        DirEntry::Directory(_) if !read || write || create || flags & O_TRUNC != 0 => {
+            return Err(EISDIR);
+        }
+        DirEntry::Directory(dir) => FsObj::new_dir(&dir),
+        DirEntry::File(_) if dir_only => return Err(ENOTDIR),
+        DirEntry::File(file) => {
+            // Like on Linux, O_TRUNC truncates the file even if it is
+            // opened for reading only.
+            if flags & O_TRUNC != 0 {
+                file.truncate(0)?;
+            }
+            let fh = FileHandle::new(&file, read, write);
+            if flags & O_APPEND != 0 {
+                FsObj::new_file(fh.with_append())
+            } else {
+                FsObj::new_file(fh)
+            }
+        }
+    };
+
+    let id = obj_add(Arc::new(obj))?;
+
+    Ok(u32::from(id).into())
+}
+
+pub fn sys_read(obj_id: u32, user_addr: usize, bytes: usize) -> Result<u64, SysCallError> {
+    let fs_obj = obj_get(obj_id.into())?;
+    let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
+
+    let mut buffer = UserBuffer::new(VirtAddr::from(user_addr), bytes);
+
+    fs_obj
+        .read_buffer(&mut buffer)
+        .map(|b| b as u64)
+        .map_err(SysCallError::from)
+}
+
+pub fn sys_write(obj_id: u32, user_addr: usize, bytes: usize) -> Result<u64, SysCallError> {
+    let fs_obj = obj_get(obj_id.into())?;
+    let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
+
+    let buffer = UserBuffer::new(VirtAddr::from(user_addr), bytes);
+
+    fs_obj
+        .write_buffer(&buffer)
+        .map(|b| b as u64)
+        .map_err(|err| match err {
+            // Like on Linux, a directory is not open for writing.
+            SvsmError::FileSystem(FsError::IsDir) => EBADF,
+            err => SysCallError::from(err),
+        })
+}
+
+pub fn sys_seek(obj_id: u32, offset: i64, whence: u32) -> Result<u64, SysCallError> {
+    let fs_obj = obj_get(obj_id.into())?;
+    let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
+    let mode =
+        SeekMode::try_from(whence as usize).map_err(|_| SvsmError::FileSystem(FsError::inval()))?;
+
+    let pos = fs_obj.seek(mode, offset)?;
+
+    Ok(pos as u64)
+}
+
+pub fn sys_truncate(obj_id: u32, length: i64) -> Result<u64, SysCallError> {
+    // Like on Linux, the length cannot be negative.
+    if length < 0 {
+        return Err(EINVAL);
+    }
+    let length = length as usize;
+
+    let fs_obj = obj_get(obj_id.into())?;
+    let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
+
+    // Linux reports a descriptor that is not open for writing, or is not a
+    // regular file, as EINVAL.
+    fs_obj.truncate(length).map_err(|e| match e {
+        SvsmError::FileSystem(FsError::ReadOnly | FsError::NotSupported | FsError::IsDir) => EINVAL,
+        e => SysCallError::from(e),
+    })?;
+
+    Ok(0)
+}
+
+pub fn sys_unlink(dirfd: i32, path: usize, flags: u32) -> Result<u64, SysCallError> {
+    // AT_REMOVEDIR is the only flag there is.
+    if flags & !AT_REMOVEDIR != 0 {
+        return Err(EINVAL);
+    }
+    let path = user_path(path)?;
+    let base = base_dir(dirfd, &path)?;
+
+    if flags & AT_REMOVEDIR != 0 {
+        rmdir_root(base, &path)?;
+    } else {
+        // Like on Linux, a path that ends with a slash refers to a directory,
+        // so nothing is removed with it: a directory is EISDIR and a file
+        // ENOTDIR.
+        if path.ends_with('/') {
+            return Err(match lookup_root(base, &path)? {
+                DirEntry::File(_) => ENOTDIR,
+                DirEntry::Directory(_) => EISDIR,
+            });
+        }
+        unlink_root(base, &path)?;
+    }
+
+    Ok(0)
+}
+
+pub fn sys_readdir(obj_id: u32, dirp: usize, count: u32) -> Result<u64, SysCallError> {
+    let obj = obj_get(obj_id.into())?;
+    let fs_obj = obj.as_fs().ok_or(ENOTDIR)?;
+    let dir = fs_obj.directory().ok_or(ENOTDIR)?;
+    let buf = VirtAddr::from(dirp);
+    let count = count as usize;
+
+    // The position stays locked while the entries are copied, so that
+    // listings through the same descriptor do not return the same entries.
+    fs_obj.with_dir_listing(|listing| {
+        let mut pos = listing.next;
+        let mut written = 0;
+        loop {
+            let Some(name) = listing.list.get(pos) else {
+                break;
+            };
+            let entry = match dir.lookup_entry(name) {
+                Ok(entry) => entry,
+                // The entry was removed since the directory was listed.
+                Err(SvsmError::FileSystem(FsError::FileNotFound)) => {
+                    pos += 1;
+                    continue;
+                }
+                // Report the entries that were written before, and fail the
+                // next call, which starts at this entry.
+                Err(_) if written > 0 => break,
+                Err(err) => return Err(err.into()),
+            };
+
+            let reclen = Dirent64Header::reclen(name.len());
+            // A name is shorter than PATH_MAX, so the record fits.
+            let d_reclen = u16::try_from(reclen).expect("directory record too long");
+            if reclen > count - written {
+                // Like Linux, fail if not even a single entry fits.
+                if written == 0 {
+                    return Err(EINVAL);
+                }
+                break;
+            }
+
+            // The SVSM file system has no inode numbers, so report the position
+            // of the entry, which is never 0 like a deleted entry. The offset is
+            // the position of the next entry, as lseek() uses it for
+            // directories.
+            let header = Dirent64Header {
+                d_ino: pos as u64 + 1,
+                d_off: pos as i64 + 1,
+                d_reclen,
+                d_type: if entry.is_dir() { DT_DIR } else { DT_REG },
+            };
+            let name_start = header.as_bytes().len();
+            let mut record = vec![0u8; reclen];
+            record[..name_start].copy_from_slice(header.as_bytes());
+            record[name_start..name_start + name.len()].copy_from_slice(name.as_bytes());
+            match copy_to_user(&record, buf + written) {
+                Ok(()) => {}
+                // Like Linux, report the entries that were written before.
+                Err(_) if written > 0 => break,
+                Err(err) => return Err(err.into()),
+            }
+
+            written += reclen;
+            pos += 1;
+        }
+
+        listing.next = pos;
+
+        Ok(written as u64)
+    })?
+}
+
+pub fn sys_mkdir(dirfd: i32, path: usize, _mode: u32) -> Result<u64, SysCallError> {
+    let path = user_path(path)?;
+    let base = base_dir(dirfd, &path)?;
+
+    mkdir_root(base, &path)?;
+
     Ok(0)
 }
