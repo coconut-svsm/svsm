@@ -156,14 +156,24 @@ const _: () = assert!(mem::size_of::<LineBuffer>() == 256);
 
 impl LineBuffer {
     pub fn new<S: AsRef<str>>(component: S) -> Self {
-        let mut prefix = String::from("[");
-        prefix.push_str(component.as_ref());
-        prefix.push_str("] ");
         Self {
-            prefix,
+            prefix: Self::prefix(component.as_ref()),
             buffer: [0u8; LINE_BUFFER_SIZE],
             fill: 0,
         }
+    }
+
+    fn prefix(component: &str) -> String {
+        let mut prefix = String::from("[");
+        prefix.push_str(component);
+        prefix.push_str("] ");
+        prefix
+    }
+
+    /// Changes the component that prefixes the lines, including a line that
+    /// is not complete yet.
+    pub fn set_component(&mut self, component: &str) {
+        self.prefix = Self::prefix(component);
     }
 
     fn push(&mut self, b: u8) -> Result<(), SvsmError> {
