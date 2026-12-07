@@ -373,12 +373,7 @@ pub fn start_kernel_task<S: Into<Arc<str>>>(
 pub fn start_kernel_thread(start_info: KernelThreadStartInfo) -> Result<TaskPointer, SvsmError> {
     let current_task = current_task();
     let cpu = this_cpu();
-    let task = Task::create_thread(
-        cpu,
-        start_info,
-        current_task.get_task_name().clone(),
-        current_task,
-    )?;
+    let task = Task::create_thread(cpu, start_info, current_task.get_task_name(), current_task)?;
     TASKLIST.lock().list().push_back(task.clone());
 
     // Put task on the runqueue of this CPU

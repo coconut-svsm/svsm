@@ -33,7 +33,7 @@ use crate::cpu::sse::{init_xsave_area, sse_restore_context};
 use crate::cpu::tlb::flush_tlb_pcid_sync;
 use crate::cpu::{X86ExceptionContext, X86GeneralRegs, X86InterruptFrame};
 use crate::error::SvsmError;
-use crate::fs::{Directory, FileHandle, opendir, stdin_open, stdout_open};
+use crate::fs::{Directory, FileHandle, LogFile, log_file_open, opendir, stdin_open, stdout_open};
 use crate::locking::RWLock;
 use crate::locking::SpinLockIrqSafe;
 use crate::mm::pagetable::{PTEntryFlags, PageTable, new_pgtable};
@@ -373,7 +373,7 @@ pub struct Task {
     sched_state: TaskSchedState,
 
     /// User-visible name of task
-    name: Arc<str>,
+    name: RWLock<Arc<str>>,
 
     /// ID of the task
     id: u32,
@@ -397,6 +397,9 @@ pub struct Task {
     /// the standard output and error of the task, but user mode can close
     /// those descriptors or use them for other files.
     log: Arc<dyn Obj>,
+
+    /// The file behind `log`, which prefixes the lines with the task name.
+    log_file: Arc<LogFile>,
 
     /// Queue of tasks waiting for completion of this task.
     wait_queue: SpinLockIrqSafe<WaitQueue>,
@@ -533,13 +536,16 @@ impl Task {
         };
 
         // The threads of a process share the log of the process.
-        let log = match args.thread_of {
-            Some(ref parent_thread) => parent_thread.log.clone(),
-            None => stdout_open(if &*args.name == "idle" {
-                "SVSM"
-            } else {
-                &args.name
-            }),
+        let (log, log_file) = match args.thread_of {
+            Some(ref parent_thread) => (parent_thread.log.clone(), parent_thread.log_file.clone()),
+            None => {
+                let log_file = log_file_open(if &*args.name == "idle" {
+                    "SVSM"
+                } else {
+                    &args.name
+                });
+                (stdout_open(&log_file), log_file)
+            }
         };
 
         let xsa = Self::allocate_xsave_area();
@@ -624,7 +630,7 @@ impl Task {
             pcid,
             page_table: RWLock::new(pgtable),
             sched_state: TaskSchedState::new(cpu.get_cpu_index()),
-            name: args.name,
+            name: RWLock::new(args.name),
             id: TASK_ID_ALLOCATOR.next_id(),
             rootdir: args.rootdir,
             list_link: LinkedListAtomicLink::default(),
@@ -632,6 +638,7 @@ impl Task {
             waitlist_link: LinkedListAtomicLink::default(),
             objs: objtree,
             log,
+            log_file,
             wait_queue: SpinLockIrqSafe::new(WaitQueue::new()),
             exit_status: AtomicU32::new(TaskExitStatus::default().into()),
         });
@@ -722,8 +729,8 @@ impl Task {
         self.stack_bounds
     }
 
-    pub fn get_task_name(&self) -> &Arc<str> {
-        &self.name
+    pub fn get_task_name(&self) -> Arc<str> {
+        self.name.lock_read().clone()
     }
 
     pub fn get_task_id(&self) -> u32 {
