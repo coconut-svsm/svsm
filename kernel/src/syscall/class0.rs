@@ -111,21 +111,26 @@ pub fn sys_exec(
     Ok(0)
 }
 
-/// Handles `arch_prctl(code, addr)`. Only `ARCH_SET_FS` is supported, which
-/// sets the base of the FS segment of the task to `addr`, a user address.
+/// Handles `arch_prctl(code, addr)` for the base of the FS segment of the
+/// task: `ARCH_SET_FS` sets it to `addr`, a user address, and `ARCH_GET_FS`
+/// stores it at `addr`. Other codes are not supported.
 pub fn sys_arch_prctl(code: usize, addr: usize) -> Result<u64, SysCallError> {
     // The code is an `int`.
-    if u64::from(code as u32) != ARCH_SET_FS {
-        return Err(SysCallError::EINVAL);
+    match u64::from(code as u32) {
+        ARCH_SET_FS => {
+            // Refuse a base in the last page of user memory or above. Compare
+            // the raw address, as converting it would make a non-canonical
+            // one canonical.
+            if addr >= (USER_MEM_END - PAGE_SIZE).bits() {
+                return Err(SysCallError::EPERM);
+            }
+            current_task().set_fs_base(VirtAddr::from(addr))?;
+        }
+        ARCH_GET_FS => {
+            UserPtr::<u64>::new(VirtAddr::from(addr))?.write(current_task().fs_base())?;
+        }
+        _ => return Err(SysCallError::EINVAL),
     }
-
-    // Refuse a base in the last page of user memory or above. Compare the
-    // raw address, as converting it would make a non-canonical one canonical.
-    if addr >= (USER_MEM_END - PAGE_SIZE).bits() {
-        return Err(SysCallError::EPERM);
-    }
-
-    current_task().set_fs_base(VirtAddr::from(addr))?;
     Ok(0)
 }
 
