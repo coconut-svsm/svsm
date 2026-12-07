@@ -33,8 +33,10 @@ pub fn log_read(buf: &mut [u8]) -> Result<usize, SvsmError> {
     handle.read(buf).map_err(|_| SvsmError::LogError)
 }
 
+/// The log of a task, a write-only file that writes each line to the log
+/// buffer, prefixed with the name of the task.
 #[derive(Debug)]
-struct LogFile {
+pub struct LogFile {
     lb: SpinLock<LineBuffer>,
 }
 
@@ -72,10 +74,14 @@ impl File for LogFile {
     }
 }
 
-pub fn stdout_open(taskname: &str) -> Arc<dyn Obj> {
-    let log_file: Arc<dyn File> = Arc::new(LogFile::new(taskname));
+/// Creates the log of a task with the name `taskname`.
+pub fn log_file_open(taskname: &str) -> Arc<LogFile> {
+    Arc::new(LogFile::new(taskname))
+}
 
-    // Stdout is write-only.
+/// Opens a log as standard output, which is write-only.
+pub fn stdout_open(log_file: &Arc<LogFile>) -> Arc<dyn Obj> {
+    let log_file: Arc<dyn File> = log_file.clone();
     Arc::new(FsObj::new_file(FileHandle::new(&log_file, false, true)))
 }
 
