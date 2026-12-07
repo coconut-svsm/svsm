@@ -169,6 +169,14 @@ pub trait Address: Copy + From<InnerAddr> + Into<InnerAddr> + Ord {
         Self::from(self.bits().saturating_add(off))
     }
 
+    /// Number of bytes from `other` up to `self`, saturating to zero when
+    /// `other` is above `self`.
+    #[inline]
+    #[verus_verify]
+    fn saturating_sub(&self, other: Self) -> InnerAddr {
+        self.bits().saturating_sub(other.bits())
+    }
+
     #[inline]
     #[verus_verify]
     fn page_offset(&self) -> usize {
@@ -607,6 +615,13 @@ impl Address for VirtAddr {
         self.bits()
             .checked_sub(off)
             .map(|addr| sign_extend(addr).into())
+    }
+
+    #[inline]
+    #[verus_verify]
+    fn saturating_sub(&self, other: Self) -> InnerAddr {
+        let mask = (1usize << (SIGN_BIT + 1)) - 1;
+        (self.bits() & mask).saturating_sub(other.bits() & mask)
     }
 }
 
