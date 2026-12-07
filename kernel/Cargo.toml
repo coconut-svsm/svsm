@@ -63,8 +63,6 @@ serde = { workspace = true, optional = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, optional = true, features = ["alloc"] }
 zerocopy = { workspace = true, features = ["alloc", "derive"] }
 release.workspace = true
-# Need "force-soft", see https://github.com/RustCrypto/hashes/issues/446
-sha2 = { workspace = true, features = ["force-soft"] }
 uuid.workspace = true
 safe-mmio = { workspace = true, optional = true }
 virtio-drivers = { workspace = true, optional = true }
