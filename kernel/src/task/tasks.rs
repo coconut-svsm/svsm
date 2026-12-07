@@ -28,8 +28,8 @@ use crate::cpu::irqs_enable;
 use crate::cpu::irqs_enabled;
 use crate::cpu::percpu::{PerCpu, current_task};
 use crate::cpu::shadow_stack::init_shadow_stack;
-use crate::cpu::sse::sse_restore_context;
 use crate::cpu::sse::xsave_area_size;
+use crate::cpu::sse::{init_xsave_area, sse_restore_context};
 use crate::cpu::tlb::flush_tlb_pcid_sync;
 use crate::cpu::{X86ExceptionContext, X86GeneralRegs, X86InterruptFrame};
 use crate::error::SvsmError;
@@ -903,10 +903,11 @@ impl Task {
     fn allocate_xsave_area() -> PageBox<[u8]> {
         let len = xsave_area_size() as usize;
         let xsa = PageBox::<[u8]>::try_new_slice(0u8, NonZeroUsize::new(len).unwrap());
-        if xsa.is_err() {
+        let Ok(mut xsa) = xsa else {
             panic!("Error while allocating xsave area");
-        }
-        xsa.unwrap()
+        };
+        init_xsave_area(&mut xsa);
+        xsa
     }
 
     pub fn wait_for_exit(&self) -> Option<IrqGuard> {
@@ -1025,11 +1026,14 @@ impl Task {
         let addr = u64::from(self.xsa.vaddr());
         // SAFETY: the XSAVE area is owned by this task and is only accessed
         // by the context switch code of the current CPU, which cannot run
-        // with interrupts disabled. The area is sized for the enabled
-        // features and writing zeroes is valid: a zero XSTATE_BV header
-        // makes XRSTOR load the initial state of all components.
+        // with interrupts disabled, so nothing else accesses it while the
+        // slice exists. The area is sized for the enabled features, and
+        // init_xsave_area() fills it with a valid initial state.
         unsafe {
-            core::ptr::write_bytes(addr as *mut u8, 0, self.xsa.len());
+            init_xsave_area(core::slice::from_raw_parts_mut(
+                addr as *mut u8,
+                self.xsa.len(),
+            ));
             sse_restore_context(addr);
         }
     }
