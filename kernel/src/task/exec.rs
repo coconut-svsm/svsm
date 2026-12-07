@@ -103,10 +103,13 @@ fn at_random_bytes() -> Result<[u8; AT_RANDOM_SIZE], SvsmError> {
 /// [`Err(SvsmError)`] on failure.
 pub fn exec(info: UserExecInfo) -> Result<(u64, VirtAddr), SvsmError> {
     let fh = open_read(&info.binary)?;
+    let exe = fh.deny_write()?;
     let task = current_task();
     let binary = map_binary(&task, &fh)?;
     let elf = prepare_elf(&binary, fh.size(), info.binary.as_bytes())?;
-    load_elf(&fh, &elf)
+    let start = load_elf(&fh, &elf)?;
+    task.set_exe(Some(exe));
+    Ok(start)
 }
 
 /// Maps the whole file `fh` into the kernel address space of `task`, to parse
@@ -326,6 +329,9 @@ pub fn exec_current(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), 
 fn replace_program(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), ExecError> {
     let task = current_task();
     let fh = open_root(task.rootdir(), &path, true, false).map_err(ExecError::Recoverable)?;
+    // Like Linux, keep the binary from being written from the start, and
+    // fail if it is open for writing.
+    let exe = fh.deny_write().map_err(ExecError::Recoverable)?;
     let binary = map_binary(&task, &fh).map_err(ExecError::Recoverable)?;
     let elf = prepare_elf(&binary, fh.size(), path.as_bytes()).map_err(ExecError::Recoverable)?;
 
@@ -338,6 +344,8 @@ fn replace_program(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), E
             ExecError::Fatal
         })?;
 
+    // This allows writing the binary of the old program again.
+    task.set_exe(Some(exe));
     task.set_task_name(Arc::from(task_name(&path)));
     task.reset_fpu_state();
     init_user_context(ctxt, entry, sp);

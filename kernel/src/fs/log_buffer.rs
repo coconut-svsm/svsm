@@ -87,7 +87,8 @@ pub fn log_file_open(taskname: &str) -> Arc<LogFile> {
 /// Opens a log as standard output, which is write-only.
 pub fn stdout_open(log_file: &Arc<LogFile>) -> Arc<dyn Obj> {
     let log_file: Arc<dyn File> = log_file.clone();
-    Arc::new(FsObj::new_file(FileHandle::new(&log_file, false, true)))
+    let handle = FileHandle::new(&log_file, false, true).expect("The log cannot be executed");
+    Arc::new(FsObj::new_file(handle))
 }
 
 /// An empty file, which is standard input: the SVSM has no input. It is only
@@ -125,7 +126,8 @@ pub fn stdin_open() -> Arc<dyn Obj> {
     let file: Arc<dyn File> = Arc::new(EmptyFile);
 
     // Stdin is read-only and always at the end of the file.
-    Arc::new(FsObj::new_file(FileHandle::new(&file, true, false)))
+    let handle = FileHandle::new(&file, true, false).expect("A read-only handle cannot fail");
+    Arc::new(FsObj::new_file(handle))
 }
 
 #[cfg(all(test, test_in_svsm))]

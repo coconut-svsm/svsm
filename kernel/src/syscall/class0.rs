@@ -134,12 +134,19 @@ pub fn sys_open(dirfd: i32, path: usize, flags: u32, _mode: u32) -> Result<u64, 
         DirEntry::Directory(dir) => FsObj::new_dir(&dir),
         DirEntry::File(_) if dir_only => return Err(ENOTDIR),
         DirEntry::File(file) => {
-            // Like on Linux, O_TRUNC truncates the file even if it is
-            // opened for reading only.
+            // Get write access before truncating, so that the binary of a
+            // running program is not truncated.
+            let fh = FileHandle::new(&file, read, write)?;
+            // O_TRUNC truncates the file even if it is opened for reading
+            // only, with write access for the truncation.
             if flags & O_TRUNC != 0 {
+                let _writer = if write {
+                    None
+                } else {
+                    Some(FileHandle::new(&file, false, true)?)
+                };
                 file.truncate(0)?;
             }
-            let fh = FileHandle::new(&file, read, write);
             if flags & O_APPEND != 0 {
                 FsObj::new_file(fh.with_append())
             } else {

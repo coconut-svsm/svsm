@@ -33,9 +33,11 @@ use crate::cpu::sse::{init_xsave_area, sse_restore_context};
 use crate::cpu::tlb::flush_tlb_pcid_sync;
 use crate::cpu::{X86ExceptionContext, X86GeneralRegs, X86InterruptFrame};
 use crate::error::SvsmError;
-use crate::fs::{Directory, FileHandle, LogFile, log_file_open, opendir, stdin_open, stdout_open};
-use crate::locking::RWLock;
+use crate::fs::{
+    DenyWrite, Directory, FileHandle, LogFile, log_file_open, opendir, stdin_open, stdout_open,
+};
 use crate::locking::SpinLockIrqSafe;
+use crate::locking::{RWLock, SpinLock};
 use crate::mm::pagetable::{PTEntryFlags, PageTable, new_pgtable};
 use crate::mm::vm::{Mapping, VMFileMappingFlags, VMKernelStack, VMR, VMRMapping};
 use crate::mm::{
@@ -406,6 +408,9 @@ pub struct Task {
 
     /// Exit status of the task
     exit_status: AtomicU32,
+
+    /// Keeps the binary of the user program the task runs from being written
+    exe: SpinLock<Option<DenyWrite>>,
 }
 
 // Expose the offsets of critical task fields to assembly.
@@ -641,6 +646,7 @@ impl Task {
             log_file,
             wait_queue: SpinLockIrqSafe::new(WaitQueue::new()),
             exit_status: AtomicU32::new(TaskExitStatus::default().into()),
+            exe: SpinLock::new(None),
         });
 
         if args.thread_of.is_none() {
@@ -731,6 +737,12 @@ impl Task {
 
     pub fn get_task_name(&self) -> Arc<str> {
         self.name.lock_read().clone()
+    }
+
+    /// Sets the binary of the user program the task runs, which stays
+    /// protected from writes until the task runs another one or terminates.
+    pub fn set_exe(&self, exe: Option<DenyWrite>) {
+        *self.exe.lock() = exe;
     }
 
     /// Renames the task and the prefix of the lines of its log, which its
