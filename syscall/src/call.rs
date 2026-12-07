@@ -118,6 +118,7 @@ syscall_errors! {
     ENOTDIR = -20,
     EISDIR = -21,
     EINVAL = -22,
+    ETXTBSY = -26,
     EFBIG = -27,
     ENAMETOOLONG = -36,
     ENOSYS = -38,
