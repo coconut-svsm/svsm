@@ -297,7 +297,8 @@ enum ExecError {
 }
 
 /// Replaces the program of the current task with a user-mode ELF binary.
-/// The task keeps its other resources, like its objects.
+/// The task keeps its other resources, like its objects. The FPU state is
+/// reset, and the task is named after the binary, like for a new task.
 ///
 /// Only a task with a single user thread is supported.
 ///
@@ -337,6 +338,7 @@ fn replace_program(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), E
             ExecError::Fatal
         })?;
 
+    task.set_task_name(Arc::from(task_name(&path)));
     task.reset_fpu_state();
     init_user_context(ctxt, entry, sp);
     Ok(())

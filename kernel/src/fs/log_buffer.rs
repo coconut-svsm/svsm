@@ -46,6 +46,11 @@ impl LogFile {
             lb: SpinLock::new(LineBuffer::new(component)),
         }
     }
+
+    /// Changes the name of the task that prefixes the lines of the log.
+    pub fn rename(&self, taskname: &str) {
+        self.lb.lock().set_component(taskname);
+    }
 }
 
 impl File for LogFile {

@@ -733,6 +733,13 @@ impl Task {
         self.name.lock_read().clone()
     }
 
+    /// Renames the task and the prefix of the lines of its log, which its
+    /// threads share.
+    pub fn set_task_name(&self, name: Arc<str>) {
+        self.log_file.rename(&name);
+        *self.name.lock_write() = name;
+    }
+
     pub fn get_task_id(&self) -> u32 {
         self.id
     }
@@ -1283,12 +1290,31 @@ fn task_exit() {
 
 #[cfg(all(test, test_in_svsm))]
 mod tests {
+    use super::Arc;
+    use crate::cpu::percpu::current_task;
     use crate::fs::opendir;
     use crate::task::{
         KernelThreadStartInfo, TaskExitStatus, exec_user, start_kernel_task, wait_for_termination,
     };
     use core::arch::asm;
     use core::arch::global_asm;
+
+    fn rename_task(_: usize) {
+        let task = current_task();
+        task.set_task_name(Arc::from("renamed"));
+        assert_eq!(&*task.get_task_name(), "renamed");
+        log::info!("The log prefix is the new name");
+    }
+
+    /// Checks that a task can be renamed.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_set_task_name() {
+        let task = start_kernel_task(KernelThreadStartInfo::new(rename_task, 0), "rename task")
+            .expect("Failed to start the rename task");
+        wait_for_termination(task.clone());
+        assert_eq!(&*task.get_task_name(), "renamed");
+    }
 
     /// Checks that a user task whose binary cannot be loaded does not end
     /// with the status of success.
