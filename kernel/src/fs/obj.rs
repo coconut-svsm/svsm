@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use super::filesystem::seek_target;
-use super::{Buffer, DirEntry, Directory, FileHandle, FileName, FsError};
+use super::{Buffer, Directory, FileHandle, FileName, FsError};
 use crate::error::SvsmError;
 use crate::locking::SpinLock;
 use crate::syscall::Obj;
@@ -15,19 +15,31 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use syscall::SeekMode;
 
+/// The entries of a directory object and the position of the entry that is
+/// listed next. The position is an index into the entries, so both are
+/// under one lock.
+#[derive(Debug)]
+pub struct DirListing {
+    /// The names of the entries, listed when the object is created
+    pub list: Vec<FileName>,
+    /// The position of the entry that is listed next
+    pub next: usize,
+}
+
 #[derive(Debug)]
 struct DirectoryHandle {
     dir: Arc<dyn Directory>,
-    list: Vec<FileName>,
-    next: SpinLock<usize>,
+    listing: SpinLock<DirListing>,
 }
 
 impl DirectoryHandle {
     fn new(dir: &Arc<dyn Directory>) -> Self {
         DirectoryHandle {
             dir: dir.clone(),
-            list: dir.list(),
-            next: SpinLock::new(0),
+            listing: SpinLock::new(DirListing {
+                list: dir.list(),
+                next: 0,
+            }),
         }
     }
 }
@@ -81,17 +93,17 @@ impl FsObj {
         match &self.entry {
             FsObjEntry::File(fh) => fh.seek(mode, offset),
             FsObjEntry::Directory(dh) => {
-                let mut next = dh.next.lock();
+                let mut listing = dh.listing.lock();
                 let base = match mode {
                     SeekMode::Absolute => 0,
-                    SeekMode::Relative => *next,
+                    SeekMode::Relative => listing.next,
                     // The end, data and holes of a directory have no meaning.
                     SeekMode::End | SeekMode::Data | SeekMode::Hole => {
                         return Err(SvsmError::FileSystem(FsError::inval()));
                     }
                 };
-                *next = seek_target(base, offset)?;
-                Ok(*next)
+                listing.next = seek_target(base, offset)?;
+                Ok(listing.next)
             }
         }
     }
@@ -116,51 +128,29 @@ impl FsObj {
         }
     }
 
-    /// Runs `f` with the position of the directory entry that is listed
-    /// next. The position is locked while `f` runs, so that listings and
-    /// seeks through the same object from several threads do not interleave.
+    /// Runs `f` with the listing of the directory: its entries and the
+    /// position of the entry that is listed next. The listing is locked while
+    /// `f` runs, so that listings and seeks through the same object from
+    /// several threads do not interleave.
     ///
     /// # Arguments
     ///
-    /// * `f` - The function that reads and updates the position.
+    /// * `f` - The function that reads the entries and updates the position.
     ///
     /// # Returns
     ///
     /// The result of `f` on success, `Err(SvsmError::NotSupported)` if this
     /// object refers to a file.
-    pub fn with_dir_position<R>(&self, f: impl FnOnce(&mut usize) -> R) -> Result<R, SvsmError> {
+    pub fn with_dir_listing<R>(
+        &self,
+        f: impl FnOnce(&mut DirListing) -> R,
+    ) -> Result<R, SvsmError> {
         let FsObjEntry::Directory(dh) = &self.entry else {
             return Err(SvsmError::NotSupported);
         };
 
-        let mut next = dh.next.lock();
-        Ok(f(&mut next))
-    }
-
-    /// Returns the directory entry at a given position without changing the
-    /// position of the object.
-    ///
-    /// The entries are listed when the object is created. An entry that was
-    /// removed from the directory since then is reported as not found.
-    ///
-    /// # Arguments
-    ///
-    /// * `pos` - The position of the entry.
-    ///
-    /// # Returns
-    ///
-    /// The name and entry at `pos`, `Ok(None)` if `pos` is after the last
-    /// entry, or an [`SvsmError`] on failure.
-    pub fn dir_entry_at(&self, pos: usize) -> Result<Option<(FileName, DirEntry)>, SvsmError> {
-        let FsObjEntry::Directory(dh) = &self.entry else {
-            return Err(SvsmError::NotSupported);
-        };
-
-        let Some(name) = dh.list.get(pos) else {
-            return Ok(None);
-        };
-        let dirent = dh.dir.lookup_entry(name)?;
-        Ok(Some((name.clone(), dirent)))
+        let mut listing = dh.listing.lock();
+        Ok(f(&mut listing))
     }
 }
 
@@ -254,7 +244,7 @@ mod tests {
         assert!(obj.seek(SeekMode::End, 0).is_err());
         assert!(obj.seek(SeekMode::Data, 0).is_err());
         assert!(obj.seek(SeekMode::Hole, 0).is_err());
-        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 0);
+        assert_eq!(obj.with_dir_listing(|l| l.next).unwrap(), 0);
 
         // Cleanup
         unlink("fsobj_directory/file").unwrap();
@@ -272,24 +262,27 @@ mod tests {
         create("fsobj_dir/file2").unwrap();
         let obj = FsObj::new_dir(&opendir("fsobj_dir").unwrap());
 
-        // Reading an entry at a position does not move the position.
-        let (name, _) = obj.dir_entry_at(1).unwrap().unwrap();
-        assert_eq!(name, "file2");
-        assert!(obj.dir_entry_at(2).unwrap().is_none());
-        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 0);
+        // Reading the entries does not move the position.
+        let name_at = |pos| obj.with_dir_listing(|l| l.list.get(pos).cloned()).unwrap();
+        assert_eq!(name_at(1).unwrap(), "file2");
+        assert!(name_at(2).is_none());
+        assert_eq!(obj.with_dir_listing(|l| l.next).unwrap(), 0);
 
         // Like on Linux, a position after the last entry is kept.
-        obj.with_dir_position(|pos| *pos = 10).unwrap();
-        assert_eq!(obj.with_dir_position(|pos| *pos).unwrap(), 10);
-        assert!(obj.dir_entry_at(10).unwrap().is_none());
+        obj.with_dir_listing(|l| l.next = 10).unwrap();
+        assert_eq!(obj.with_dir_listing(|l| l.next).unwrap(), 10);
+        assert!(name_at(10).is_none());
 
-        // Entries removed after the listing are not found.
+        // Entries removed after the listing are still listed, but not found.
+        let dir = obj.directory().unwrap();
         unlink("fsobj_dir/file1").unwrap();
-        obj.dir_entry_at(0).unwrap_err();
+        let name = name_at(0).unwrap();
+        assert_eq!(name, "file1");
+        dir.lookup_entry(&name).unwrap_err();
 
         // Files have no position.
         let file = FsObj::new_file(open_rw("fsobj_dir/file2").unwrap());
-        file.with_dir_position(|_| ()).unwrap_err();
+        file.with_dir_listing(|_| ()).unwrap_err();
 
         // Cleanup
         unlink("fsobj_dir/file2").unwrap();

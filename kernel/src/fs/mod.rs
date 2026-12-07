@@ -17,4 +17,4 @@ pub use buffer::*;
 pub use filesystem::*;
 pub use init::populate_ram_fs;
 pub use log_buffer::{initialize_log_buffer, log_read, log_write, stdin_open, stdout_open};
-pub use obj::FsObj;
+pub use obj::{DirListing, FsObj};

@@ -210,22 +210,22 @@ pub fn sys_unlink(dirfd: i32, path: usize, flags: u32) -> Result<u64, SysCallErr
 
 pub fn sys_readdir(obj_id: u32, dirp: usize, count: u32) -> Result<u64, SysCallError> {
     let obj = obj_get(obj_id.into())?;
-    let fs_obj = obj
-        .as_fs()
-        .filter(|fs_obj| fs_obj.directory().is_some())
-        .ok_or(ENOTDIR)?;
+    let fs_obj = obj.as_fs().ok_or(ENOTDIR)?;
+    let dir = fs_obj.directory().ok_or(ENOTDIR)?;
     let buf = VirtAddr::from(dirp);
     let count = count as usize;
 
     // The position stays locked while the entries are copied, so that
     // listings through the same descriptor do not return the same entries.
-    fs_obj.with_dir_position(|next| {
-        let mut pos = *next;
+    fs_obj.with_dir_listing(|listing| {
+        let mut pos = listing.next;
         let mut written = 0;
         loop {
-            let (name, entry) = match fs_obj.dir_entry_at(pos) {
-                Ok(Some(dirent)) => dirent,
-                Ok(None) => break,
+            let Some(name) = listing.list.get(pos) else {
+                break;
+            };
+            let entry = match dir.lookup_entry(name) {
+                Ok(entry) => entry,
                 // The entry was removed since the directory was opened.
                 Err(SvsmError::FileSystem(FsError::FileNotFound)) => {
                     pos += 1;
@@ -273,7 +273,7 @@ pub fn sys_readdir(obj_id: u32, dirp: usize, count: u32) -> Result<u64, SysCallE
             pos += 1;
         }
 
-        *next = pos;
+        listing.next = pos;
 
         Ok(written as u64)
     })?
