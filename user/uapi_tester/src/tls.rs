@@ -8,7 +8,7 @@
 
 use super::sys::sys3;
 use core::arch::asm;
-use userlib::{ARCH_SET_FS, SysCallError, SysNo};
+use userlib::{ARCH_GET_FS, ARCH_SET_FS, SysCallError, SysNo};
 
 /// Reads the first word at the FS base, like the thread pointer of a Linux
 /// program, which points to itself.
@@ -56,8 +56,9 @@ fn test_arch_prctl_set_fs() {
             Err(SysCallError::EPERM)
         );
     }
+    // ARCH_SET_GS
     assert_eq!(
-        sys3(SysNo::ArchPrctl, 0x1003, tcb, 0),
+        sys3(SysNo::ArchPrctl, 0x1001, tcb, 0),
         Err(SysCallError::EINVAL)
     );
     assert_eq!(sys3(SysNo::ArchPrctl, 0, tcb, 0), Err(SysCallError::EINVAL));
@@ -65,4 +66,36 @@ fn test_arch_prctl_set_fs() {
 
     // Leave the base as the task started.
     assert_eq!(sys3(SysNo::ArchPrctl, ARCH_SET_FS, 0, 0), Ok(0));
+}
+
+/// Returns the FS base with `arch_prctl(ARCH_GET_FS)`.
+fn get_fs_base() -> u64 {
+    let mut base = u64::MAX;
+    assert_eq!(
+        sys3(SysNo::ArchPrctl, ARCH_GET_FS, &raw mut base as u64, 0),
+        Ok(0)
+    );
+    base
+}
+
+/// Checks that `arch_prctl(ARCH_GET_FS)` returns the base that
+/// `ARCH_SET_FS` set, and fails with EFAULT for a bad pointer.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_arch_prctl_get_fs() {
+    assert_eq!(get_fs_base(), 0);
+
+    let tcb = 0x1234_5000;
+    assert_eq!(sys3(SysNo::ArchPrctl, ARCH_SET_FS, tcb, 0), Ok(0));
+    assert_eq!(get_fs_base(), tcb);
+
+    for addr in [0, 0x0001_0000_0000_0000] {
+        assert_eq!(
+            sys3(SysNo::ArchPrctl, ARCH_GET_FS, addr, 0),
+            Err(SysCallError::EFAULT)
+        );
+    }
+
+    assert_eq!(sys3(SysNo::ArchPrctl, ARCH_SET_FS, 0, 0), Ok(0));
+    assert_eq!(get_fs_base(), 0);
 }
