@@ -392,8 +392,9 @@ pub struct Task {
     /// Link to wait queue
     waitlist_link: LinkedListAtomicLink,
 
-    /// Objects shared among threads within the same process
-    objs: Arc<RWLock<BTreeMap<ObjHandle, Arc<dyn Obj>>>>,
+    /// Objects shared among threads within the same process, detached when
+    /// the task terminates.
+    objs: RWLock<Option<ObjTable>>,
 
     /// The log the kernel writes its messages for this task to. It is also
     /// the standard output and error of the task, but user mode can close
@@ -429,6 +430,9 @@ pub const TASK_CUR_CPU_OFFSET: usize =
 unsafe impl Sync for Task {}
 
 pub type TaskPointer = Arc<Task>;
+
+/// The objects of a task, which its threads share.
+type ObjTable = Arc<RWLock<BTreeMap<ObjHandle, Arc<dyn Obj>>>>;
 
 intrusive_adapter!(pub TaskRunListAdapter = TaskPointer: Task { runlist_link => LinkedListAtomicLink });
 intrusive_adapter!(pub TaskListAdapter = TaskPointer: Task { list_link => LinkedListAtomicLink });
@@ -510,7 +514,7 @@ impl Task {
 
         let (task_mm, objtree) = {
             if let Some(ref parent_thread) = args.thread_of {
-                (parent_thread.mm.clone(), parent_thread.objs.clone())
+                (parent_thread.mm.clone(), parent_thread.obj_table()?)
             } else {
                 (
                     Arc::new(TaskMM::create(args.vm_user_range)?),
@@ -641,7 +645,7 @@ impl Task {
             list_link: LinkedListAtomicLink::default(),
             runlist_link: LinkedListAtomicLink::default(),
             waitlist_link: LinkedListAtomicLink::default(),
-            objs: objtree,
+            objs: RWLock::new(Some(objtree)),
             log,
             log_file,
             wait_queue: SpinLockIrqSafe::new(WaitQueue::new()),
@@ -743,6 +747,22 @@ impl Task {
     /// protected from writes until the task runs another one or terminates.
     pub fn set_exe(&self, exe: Option<DenyWrite>) {
         *self.exe.lock() = exe;
+    }
+
+    /// Detaches a terminating task from its objects, which are closed when
+    /// the last task sharing them terminates, even if the tasks are kept.
+    pub fn close_objs(&self) {
+        let table = self.objs.lock_write().take();
+        // Close the objects after releasing the lock.
+        drop(table);
+    }
+
+    /// Returns the object table of the task, until it terminates.
+    fn obj_table(&self) -> Result<ObjTable, SvsmError> {
+        self.objs
+            .lock_read()
+            .clone()
+            .ok_or(ObjError::NotFound.into())
     }
 
     /// Renames the task and the prefix of the lines of its log, which its
@@ -1079,7 +1099,8 @@ impl Task {
     ///
     /// This function will return an error if allocating the object handle fails.
     pub fn add_obj(&self, obj: Arc<dyn Obj>) -> Result<ObjHandle, SvsmError> {
-        let mut objs = self.objs.lock_write();
+        let table = self.obj_table()?;
+        let mut objs = table.lock_write();
         let last_key = objs
             .keys()
             .last()
@@ -1117,7 +1138,8 @@ impl Task {
     /// This function will return an error if allocating the object handle
     /// fails or the object id is already in use.
     pub fn add_obj_at(&self, obj: Arc<dyn Obj>, handle: ObjHandle) -> Result<ObjHandle, SvsmError> {
-        let mut objs = self.objs.lock_write();
+        let table = self.obj_table()?;
+        let mut objs = table.lock_write();
 
         if objs.get(&handle).is_some() {
             return Err(SvsmError::from(ObjError::Busy));
@@ -1144,7 +1166,7 @@ impl Task {
     /// This function will return an error if the object handle id does not
     /// exist in the current task.
     pub fn remove_obj(&self, id: ObjHandle) -> Result<Arc<dyn Obj>, SvsmError> {
-        self.objs
+        self.obj_table()?
             .lock_write()
             .remove(&id)
             .ok_or(ObjError::NotFound.into())
@@ -1166,7 +1188,7 @@ impl Task {
     /// This function will return an error if the object handle id does not exist
     /// in the current task.
     pub fn get_obj(&self, id: ObjHandle) -> Result<Arc<dyn Obj>, SvsmError> {
-        self.objs
+        self.obj_table()?
             .lock_read()
             .get(&id)
             .cloned()
@@ -1302,20 +1324,114 @@ fn task_exit() {
 
 #[cfg(all(test, test_in_svsm))]
 mod tests {
-    use super::Arc;
+    use super::{Arc, TaskPointer};
     use crate::cpu::percpu::current_task;
-    use crate::fs::opendir;
+    use crate::error::SvsmError;
+    use crate::fs::{FsError, FsObj, create, open_read, opendir, unlink};
+    use crate::locking::SpinLock;
+    use crate::syscall::ObjHandle;
     use crate::task::{
-        KernelThreadStartInfo, TaskExitStatus, exec_user, start_kernel_task, wait_for_termination,
+        KernelThreadStartInfo, TaskExitStatus, exec_user, schedule, start_kernel_task,
+        start_kernel_thread, wait_for_termination,
     };
     use core::arch::asm;
     use core::arch::global_asm;
+    use core::sync::atomic::{AtomicBool, Ordering};
 
     fn rename_task(_: usize) {
         let task = current_task();
         task.set_task_name(Arc::from("renamed"));
         assert_eq!(&*task.get_task_name(), "renamed");
         log::info!("The log prefix is the new name");
+    }
+
+    fn open_and_exit(_: usize) {
+        let file = create("/close_objs_test").unwrap();
+        current_task()
+            .add_obj(Arc::new(FsObj::new_file(file)))
+            .unwrap();
+        // The task exits without closing the file.
+    }
+
+    /// Checks that a terminated task that is kept no longer holds its file.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_close_objs_on_terminate() {
+        let task = start_kernel_task(KernelThreadStartInfo::new(open_and_exit, 0), "close objs")
+            .expect("Failed to start the task");
+        wait_for_termination(task.clone());
+        let file = open_read("/close_objs_test").unwrap();
+        drop(
+            file.deny_write()
+                .expect("The file is still open for writing"),
+        );
+        drop(file);
+        unlink("/close_objs_test").unwrap();
+        drop(task);
+    }
+
+    /// The thread started by `share_objs_parent()`.
+    static SHARED_THREAD: SpinLock<Option<TaskPointer>> = SpinLock::new(None);
+    /// Set once the parent has terminated, for the thread to go on.
+    static SHARED_PARENT_GONE: AtomicBool = AtomicBool::new(false);
+    /// Set by the thread if it could still use the object of the parent.
+    static SHARED_OBJ_OPEN: AtomicBool = AtomicBool::new(false);
+
+    /// Opens a file for writing, starts a thread and exits.
+    fn share_objs_parent(_: usize) {
+        let file = create("/close_objs_shared").unwrap();
+        let handle = current_task()
+            .add_obj(Arc::new(FsObj::new_file(file)))
+            .unwrap();
+        let thread = start_kernel_thread(KernelThreadStartInfo::new(
+            share_objs_thread,
+            u32::from(handle) as usize,
+        ))
+        .expect("Failed to start the thread");
+        *SHARED_THREAD.lock() = Some(thread);
+    }
+
+    /// Checks that the file is still open after the parent terminated.
+    fn share_objs_thread(handle: usize) {
+        while !SHARED_PARENT_GONE.load(Ordering::Acquire) {
+            schedule();
+        }
+        let obj = current_task().get_obj(ObjHandle::new(handle as u32));
+        SHARED_OBJ_OPEN.store(obj.is_ok(), Ordering::Release);
+    }
+
+    /// Checks that shared objects stay open while one task runs, and are
+    /// closed once both terminated, even if both are kept.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_close_shared_objs() {
+        let is_text_busy = |err| matches!(err, SvsmError::FileSystem(FsError::TextBusy));
+
+        let parent = start_kernel_task(
+            KernelThreadStartInfo::new(share_objs_parent, 0),
+            "share objs",
+        )
+        .expect("Failed to start the task");
+        wait_for_termination(parent.clone());
+
+        // The thread still has the file open for writing.
+        let file = open_read("/close_objs_shared").unwrap();
+        assert!(is_text_busy(file.deny_write().unwrap_err()));
+
+        SHARED_PARENT_GONE.store(true, Ordering::Release);
+        let thread = SHARED_THREAD.lock().take().expect("No thread was started");
+        wait_for_termination(thread.clone());
+        assert!(SHARED_OBJ_OPEN.load(Ordering::Acquire));
+
+        // Both tasks are kept, but the file is no longer open for writing.
+        drop(
+            file.deny_write()
+                .expect("The file is still open for writing"),
+        );
+        drop(file);
+        unlink("/close_objs_shared").unwrap();
+        drop(thread);
+        drop(parent);
     }
 
     /// Checks that a task can be renamed.

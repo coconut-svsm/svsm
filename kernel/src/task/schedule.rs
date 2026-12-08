@@ -479,8 +479,9 @@ pub fn terminate(exit_status: Option<TaskExitStatus>) -> ! {
         current_task().set_exit_status(status);
     }
 
-    // Like Linux when a process exits, allow writing its binary again.
+    // Release the binary and the files of the task.
     current_task().set_exe(None);
+    current_task().close_objs();
 
     current_task_terminated();
 
