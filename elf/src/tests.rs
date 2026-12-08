@@ -266,3 +266,20 @@ fn test_elf64_phdrs_vaddr() {
     let elf = Elf64File::read(&buf).unwrap();
     assert_eq!(elf.phdrs_vaddr(0x40_0000), None);
 }
+
+#[test]
+fn test_elf64_load_segment_without_file_contents() {
+    // Like Linux, a segment without file contents may have an offset beyond
+    // the end of the file.
+    let buf = elf_with_phdrs(&[
+        (Elf64Phdr::PT_LOAD, 0, 0x40_0000, 0x200, 0x200),
+        (Elf64Phdr::PT_LOAD, 0x10_0000, 0x40_1000, 0, 0x1000),
+    ]);
+    let elf = Elf64File::read(&buf).unwrap();
+    let mut segments = elf.image_load_segment_iter(0x40_0000);
+    assert_eq!(segments.next().unwrap().file_contents.len(), 0x200);
+    let bss = segments.next().unwrap();
+    assert!(bss.file_contents.is_empty());
+    assert_eq!(bss.vaddr_range.vaddr_begin, 0x40_1000);
+    assert!(segments.next().is_none());
+}
