@@ -457,23 +457,33 @@ impl VMR {
         let mut cursor = tree.find_mut(&addr);
         let node = cursor.remove().ok_or(SvsmError::Mem)?;
         self.unmap_vmm(&node);
+        self.flush_vmm(&node);
 
-        let range = node.range();
+        Ok(node)
+    }
+
+    /// Flushes the TLB entries of a [`VMM`] that was unmapped from this
+    /// region. The flush must complete before the pages of the [`VMM`] can
+    /// be freed or reassigned.
+    ///
+    /// # Arguments
+    ///
+    /// - `vmm` - Reference to the unmapped [`VMM`]
+    fn flush_vmm(&self, vmm: &VMM) {
+        let range = vmm.range();
         let region = MemoryRegion::from_addresses(range.0, range.1);
-        let pgsize = node.get_mapping().page_size();
+        let pgsize = vmm.get_mapping().page_size();
 
         if self.per_cpu {
             flush_tlb_global_percpu_range(region, pgsize);
         } else if let Some(ref pcid_set) = self.pcid_set {
-            // The page-table update above must complete before this
-            // shootdown. The synchronous flush must complete before the
-            // unmapped page can be freed or reassigned.
+            // The page-table update must complete before this shootdown.
+            // The synchronous flush must complete before the unmapped page
+            // can be freed or reassigned.
             pcid_set.flush_range(region, pgsize);
         } else {
             flush_tlb_global_sync_range(region, pgsize);
         }
-
-        Ok(node)
     }
 
     /// Dump all [`VMM`] mappings in the RBTree. This function is included for
