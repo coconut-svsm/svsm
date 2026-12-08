@@ -16,7 +16,7 @@ use crate::crypto::get_svsm_rng;
 use crate::error::SvsmError;
 use crate::fs::{Directory, FileHandle, open_read, open_root};
 use crate::mm::vm::{VMFileMappingFlags, VMR, VMRMapping};
-use crate::mm::{USER_MEM_END, copy_to_user, mmap_user, zero_user_mem};
+use crate::mm::{USER_MEM_END, USER_MEM_START, copy_to_user, mmap_user, zero_user_mem};
 use crate::task::{TaskExitStatus, create_user_task, finish_user_task, schedule, terminate};
 use crate::types::PAGE_SIZE;
 use crate::utils::align_up;
@@ -171,6 +171,14 @@ fn prepare_elf<'a>(
     let alloc_info = elf.image_load_vaddr_alloc_info();
     let virt_base = alloc_info.range.vaddr_begin;
     let entry = elf.get_entry(virt_base);
+    // Returning to user mode at a non-canonical address faults in the kernel,
+    // so refuse an entry point outside of user memory before the old program
+    // is removed. VirtAddr::from() would make a non-canonical address
+    // canonical, so it is compared with the original value too.
+    let entry_addr = VirtAddr::from(entry);
+    if u64::from(entry_addr) != entry || !(USER_MEM_START..USER_MEM_END).contains(&entry_addr) {
+        return Err(SvsmError::Elf(elf::ElfError::InvalidAddressRange));
+    }
 
     let mut aux = Vec::new();
     // Like Linux, there are no program headers for the program to find if no
