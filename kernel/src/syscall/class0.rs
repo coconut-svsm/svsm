@@ -8,19 +8,21 @@ extern crate alloc;
 
 use super::obj::{ObjHandle, obj_add, obj_close, obj_get};
 use crate::address::VirtAddr;
+use crate::cpu::X86ExceptionContext;
 use crate::cpu::percpu::current_task;
 use crate::error::SvsmError;
 use crate::fs::{
-    DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, create_file_root, find_dir,
-    lookup_root, mkdir_root, rmdir_root, unlink_root,
+    DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, create_file_root, lookup_root,
+    mkdir_root, rmdir_root, unlink_root,
 };
 use crate::mm::guestmem::{UserPtr, copy_to_user};
-use crate::task::TaskExitStatus;
-use crate::task::exec_user;
 use crate::task::terminate;
+use crate::task::{ARG_MAX, TaskExitStatus};
+use crate::task::{exec_current, open_exec};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::ffi::c_char;
 use syscall::SysCallError::*;
 use syscall::*;
@@ -36,16 +38,75 @@ pub fn sys_exit(exit_code: u32) -> ! {
     terminate(Some(TaskExitStatus::Exited(code)));
 }
 
-pub fn sys_exec(file: usize, root: usize, _flags: usize) -> Result<u64, SysCallError> {
-    let user_file_ptr = UserPtr::<c_char>::new(VirtAddr::from(file))?;
-    let user_root_ptr = UserPtr::<c_char>::new(VirtAddr::from(root))?;
+/// Reads a NULL-terminated array of string pointers passed to `execve()`,
+/// like `argv` or `envp`. A NULL array is empty.
+///
+/// # Arguments
+///
+/// * `array` - User address of the array.
+/// * `budget` - Room left on the initial stack of the new program, which
+///   each string uses up with its pointer and its terminating nul.
+///
+/// # Returns
+///
+/// The strings without their nul, `E2BIG` if they do not fit in `budget`.
+fn user_strings(array: usize, budget: &mut usize) -> Result<Vec<Vec<u8>>, SysCallError> {
+    let mut strings = Vec::new();
+    if array == 0 {
+        return Ok(strings);
+    }
 
-    let file_str = user_file_ptr.read_c_string()?;
-    let root_str = user_root_ptr.read_c_string()?;
-    let real_root = find_dir(current_task().rootdir(), &root_str)?;
-    let tid = exec_user(file_str, real_root)?;
+    let pointers = UserPtr::<u64>::new(VirtAddr::from(array))?;
+    // The budget ends the loop, as every string uses some of it.
+    loop {
+        let ptr = pointers.offset(strings.len() as isize)?.read()?;
+        if ptr == 0 {
+            return Ok(strings);
+        }
+        *budget = budget
+            .checked_sub(size_of::<u64>() + 1)
+            .ok_or(SysCallError::E2BIG)?;
+        let string = UserPtr::<c_char>::new(VirtAddr::from(ptr as usize))?
+            .read_c_bytes(*budget)?
+            .ok_or(SysCallError::E2BIG)?;
+        *budget -= string.len();
+        strings.push(string);
+    }
+}
 
-    Ok(tid.get_task_id().into())
+pub fn sys_exec(
+    file: usize,
+    argv: usize,
+    envp: usize,
+    ctxt: &mut X86ExceptionContext,
+) -> Result<u64, SysCallError> {
+    let path = UserPtr::<c_char>::new(VirtAddr::from(file))?.read_c_string()?;
+    // An empty path refers to nothing.
+    if path.is_empty() {
+        return Err(SysCallError::ENOENT);
+    }
+
+    // Open the binary before reading the arguments, so that its errors come
+    // first.
+    let file = open_exec(&path).map_err(|err| match err {
+        // Only a regular file can be executed.
+        SvsmError::FileSystem(FsError::IsDir) => SysCallError::EACCES,
+        err => err.into(),
+    })?;
+
+    let mut budget = ARG_MAX;
+    let mut argv = user_strings(argv, &mut budget)?;
+    let envp = user_strings(envp, &mut budget)?;
+    // A program gets at least one argument, empty if the caller passed none.
+    if argv.is_empty() {
+        argv.push(Vec::new());
+    }
+
+    // On success the context enters the new program, whose registers are
+    // cleared, so the result is 0.
+    exec_current(ctxt, file, path, argv, envp)?;
+
+    Ok(0)
 }
 
 pub fn sys_close(obj_id: u32) -> Result<u64, SysCallError> {

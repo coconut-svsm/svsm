@@ -14,7 +14,7 @@ use crate::cpu::X86ExceptionContext;
 use crate::cpu::percpu::current_task;
 use crate::crypto::get_svsm_rng;
 use crate::error::SvsmError;
-use crate::fs::{Directory, FileHandle, open_read, open_root};
+use crate::fs::{DenyWrite, Directory, FileHandle, open_read, open_root};
 use crate::mm::vm::{VMFileMappingFlags, VMR, VMRMapping};
 use crate::mm::{USER_MEM_END, USER_MEM_START, copy_to_user, mmap_user, zero_user_mem};
 use crate::task::{TaskExitStatus, create_user_task, finish_user_task, schedule, terminate};
@@ -71,6 +71,10 @@ fn task_name(binary: &str) -> &str {
 /// Size of the stack of a user task
 const USER_STACK_SIZE: usize = 64 * 1024;
 
+/// Most bytes the arguments and the environment of a program may take on its
+/// initial stack, a quarter of the stack.
+pub const ARG_MAX: usize = USER_STACK_SIZE / 4;
+
 /// Returns the bytes that `AT_RANDOM` points to, which a C library uses for
 /// its stack canary and pointer guards.
 fn at_random_bytes() -> Result<[u8; AT_RANDOM_SIZE], SvsmError> {
@@ -106,7 +110,8 @@ pub fn exec(info: UserExecInfo) -> Result<(u64, VirtAddr), SvsmError> {
     let exe = fh.deny_write()?;
     let task = current_task();
     let binary = map_binary(&task, &fh)?;
-    let elf = prepare_elf(&binary, fh.size(), info.binary.as_bytes())?;
+    let path = info.binary.as_bytes();
+    let elf = prepare_elf(&binary, fh.size(), path, &[path], &[])?;
     let start = load_elf(&fh, &elf)?;
     task.set_exe(Some(exe));
     Ok(start)
@@ -136,14 +141,17 @@ struct PreparedElf<'a> {
     stack: InitialStack,
 }
 
-/// Parses the first `len` bytes of a mapped ELF binary and computes its load
-/// base, entry point and lays out its initial stack, for [`load_elf()`] to map it.
+/// Parses the first `len` bytes of a mapped ELF binary, computes its load
+/// base and entry point, and lays out its initial stack with the arguments,
+/// the environment and the auxiliary vector, for [`load_elf()`] to map it.
 ///
 /// # Arguments
 ///
 /// * binary: Mapping of the ELF file, from [`map_binary()`].
 /// * len: Size of the ELF file, which may be smaller than the mapping.
 /// * path: Path of the binary, as passed to the program.
+/// * argv: Arguments of the program.
+/// * envp: Environment of the program.
 ///
 /// # Returns
 ///
@@ -152,6 +160,8 @@ fn prepare_elf<'a>(
     binary: &'a VMRMapping<&VMR>,
     len: usize,
     path: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
 ) -> Result<PreparedElf<'a>, SvsmError> {
     if len > binary.size() {
         return Err(SvsmError::Mem);
@@ -200,13 +210,11 @@ fn prepare_elf<'a>(
         (AT_SECURE, 0),
     ]);
 
-    // Like Linux, the arguments and the environment may use a quarter of the
-    // stack.
     let stack = InitialStack::new(
         USER_MEM_END,
-        USER_STACK_SIZE / 4,
-        &[path],
-        &[],
+        ARG_MAX,
+        argv,
+        envp,
         path,
         &aux,
         &at_random_bytes()?,
@@ -299,6 +307,31 @@ fn load_elf(fh: &FileHandle, prep: &PreparedElf<'_>) -> Result<(u64, VirtAddr), 
     Ok((prep.entry, stack.sp))
 }
 
+/// A binary opened with [`open_exec()`], which cannot be written while it
+/// exists.
+#[derive(Debug)]
+pub struct ExecFile {
+    fh: FileHandle,
+    exe: DenyWrite,
+}
+
+/// Opens a binary to execute it in the current task, before the arguments of
+/// `execve()` are read.
+///
+/// # Arguments
+///
+/// * path: Path of the binary, relative to the root directory of the task.
+///
+/// # Returns
+///
+/// The binary on success. [`crate::fs::FsError::IsDir`] for a directory and
+/// [`crate::fs::FsError::TextBusy`] for a file that is open for writing.
+pub fn open_exec(path: &str) -> Result<ExecFile, SvsmError> {
+    let fh = open_root(current_task().rootdir(), path, true, false)?;
+    let exe = fh.deny_write()?;
+    Ok(ExecFile { fh, exe })
+}
+
 /// How [`exec_current()`] failed.
 enum ExecError {
     /// The old program is intact and gets the error.
@@ -317,14 +350,23 @@ enum ExecError {
 ///
 /// * ctxt: The exception context of the current task, which is prepared for
 ///   entering the new program on success.
-/// * path: Path of the binary, relative to the root directory of the task.
+/// * file: The binary, opened with [`open_exec()`].
+/// * path: Path of the binary, as passed to the program.
+/// * argv: Arguments of the program.
+/// * envp: Environment of the program.
 ///
 /// # Returns
 ///
 /// `Ok(())` on success, [`Err(SvsmError)`] if the binary cannot be executed.
 /// The old program continues in that case.
-pub fn exec_current(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), SvsmError> {
-    match replace_program(ctxt, path) {
+pub fn exec_current(
+    ctxt: &mut X86ExceptionContext,
+    file: ExecFile,
+    path: String,
+    argv: Vec<Vec<u8>>,
+    envp: Vec<Vec<u8>>,
+) -> Result<(), SvsmError> {
+    match replace_program(ctxt, file, path, argv, envp) {
         Ok(()) => Ok(()),
         Err(ExecError::Recoverable(err)) => Err(err),
         // replace_program() has returned, so everything it used is freed
@@ -334,26 +376,31 @@ pub fn exec_current(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), 
 }
 
 /// Does the work of [`exec_current()`].
-fn replace_program(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), ExecError> {
+fn replace_program(
+    ctxt: &mut X86ExceptionContext,
+    file: ExecFile,
+    path: String,
+    argv: Vec<Vec<u8>>,
+    envp: Vec<Vec<u8>>,
+) -> Result<(), ExecError> {
     let task = current_task();
-    let fh = open_root(task.rootdir(), &path, true, false).map_err(ExecError::Recoverable)?;
-    // Like Linux, keep the binary from being written from the start, and
-    // fail if it is open for writing.
-    let exe = fh.deny_write().map_err(ExecError::Recoverable)?;
-    let binary = map_binary(&task, &fh).map_err(ExecError::Recoverable)?;
-    let elf = prepare_elf(&binary, fh.size(), path.as_bytes()).map_err(ExecError::Recoverable)?;
+    let binary = map_binary(&task, &file.fh).map_err(ExecError::Recoverable)?;
+    let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
+    let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
+    let elf = prepare_elf(&binary, file.fh.size(), path.as_bytes(), &argv, &envp)
+        .map_err(ExecError::Recoverable)?;
 
     // The old program cannot be resumed after this point.
     let (entry, sp) = task
         .munmap_user_all()
-        .and_then(|()| load_elf(&fh, &elf))
+        .and_then(|()| load_elf(&file.fh, &elf))
         .map_err(|err| {
             log::error!("Failed to load ELF binary {path}: {err:?}");
             ExecError::Fatal
         })?;
 
     // This allows writing the binary of the old program again.
-    task.set_exe(Some(exe));
+    task.set_exe(Some(file.exe));
     task.set_task_name(Arc::from(task_name(&path)));
     task.reset_fpu_state();
     init_user_context(ctxt, entry, sp);

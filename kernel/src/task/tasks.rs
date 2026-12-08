@@ -203,6 +203,8 @@ pub enum TaskError {
     NotTerminated,
     // A closed task could not be removed from the task list
     CloseFailed,
+    // The arguments and the environment of a program do not fit on its stack
+    ArgListTooLong,
 }
 
 impl From<TaskError> for SvsmError {

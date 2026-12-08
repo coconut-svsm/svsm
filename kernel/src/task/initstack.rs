@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+use super::TaskError;
 use crate::address::{Address, VirtAddr};
 use crate::error::SvsmError;
 use alloc::vec;
@@ -60,8 +61,8 @@ impl InitialStack {
     /// # Returns
     ///
     /// The layout on success. [`SvsmError::InvalidParameter`] if a string
-    /// contains a nul, or if the initial stack needs more than `max_size`
-    /// bytes.
+    /// contains a nul, [`TaskError::ArgListTooLong`] if the initial stack
+    /// needs more than `max_size` bytes.
     pub fn new(
         top: VirtAddr,
         max_size: usize,
@@ -78,12 +79,12 @@ impl InitialStack {
         // Each string is copied with its terminating nul.
         let data_size = strings().map(|s| s.len() + 1).sum::<usize>() + AT_RANDOM_SIZE;
         if data_size > max_size {
-            return Err(SvsmError::InvalidParameter);
+            return Err(TaskError::ArgListTooLong.into());
         }
 
         let data_addr = top
             .checked_sub(data_size)
-            .ok_or(SvsmError::InvalidParameter)?;
+            .ok_or(TaskError::ArgListTooLong)?;
         let mut data = Vec::with_capacity(data_size);
         let mut string_addrs = Vec::with_capacity(strings().count());
         data.extend_from_slice(random);
@@ -113,10 +114,10 @@ impl InitialStack {
         let sp = data_addr
             .align_down(STACK_ALIGN)
             .checked_sub(words.len() * size_of::<u64>())
-            .ok_or(SvsmError::InvalidParameter)?
+            .ok_or(TaskError::ArgListTooLong)?
             .align_down(STACK_ALIGN);
         if top - sp > max_size {
-            return Err(SvsmError::InvalidParameter);
+            return Err(TaskError::ArgListTooLong.into());
         }
 
         Ok(Self {
@@ -260,11 +261,11 @@ mod tests {
         assert!(InitialStack::new(top, size, &[&long], &[], b"x", &[], &RANDOM).is_ok());
         assert!(matches!(
             InitialStack::new(top, size - 1, &[&long], &[], b"x", &[], &RANDOM),
-            Err(SvsmError::InvalidParameter)
+            Err(SvsmError::Task(TaskError::ArgListTooLong))
         ));
         assert!(matches!(
             InitialStack::new(top, 16, &[&long], &[], b"x", &[], &RANDOM),
-            Err(SvsmError::InvalidParameter)
+            Err(SvsmError::Task(TaskError::ArgListTooLong))
         ));
     }
 }
