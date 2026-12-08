@@ -10,6 +10,8 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::collections::TryReserveError;
+use cocoon_tpm_crypto::{CryptoError, CryptoIoSlicesIter, hash::HashInstance};
+use cocoon_tpm_tpm2_interface::TpmiAlgHash;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::utils::vec::vec_sized;
@@ -150,6 +152,40 @@ pub mod digest {
     /// Sha512 type
     #[derive(Copy, Clone, Debug)]
     pub struct Sha512;
+}
+
+/// Digest size of SHA-512 in bytes.
+pub const SHA512_DIGEST_SIZE: usize = 64;
+
+/// One-shot SHA-512 digest over the data provided by `data`.
+///
+/// Convenience wrapper over the streaming
+/// [`HashInstance`]: callers hashing
+/// data assembled from multiple buffers should pass a corresponding
+/// multi-buffer input (e.g. a
+/// [`BuffersSliceIoSlicesIter`](cocoon_tpm_utils_common::io_slices::BuffersSliceIoSlicesIter))
+/// instead of concatenating it first.
+///
+/// # Arguments:
+///
+/// * `data` - The data to digest, in the form of an
+///   [`CryptoIoSlicesIter`].
+///
+/// # Errors:
+///
+/// * [`CryptoError`] - The digest could not be computed, e.g. because of a
+///   memory allocation failure or a hash backend failure.
+pub fn sha512_digest<'a, D: CryptoIoSlicesIter<'a>>(
+    data: D,
+) -> Result<[u8; SHA512_DIGEST_SIZE], CryptoError> {
+    let mut hash = HashInstance::new(TpmiAlgHash::Sha512)?;
+
+    hash.update(data)?;
+
+    let mut digest = [0u8; SHA512_DIGEST_SIZE];
+    hash.finalize_into(&mut digest)?;
+
+    Ok(digest)
 }
 
 // Crypto implementations supported. Only one of them must be compiled-in.
