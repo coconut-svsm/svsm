@@ -45,6 +45,18 @@ impl SevFWMetaData {
     }
 }
 
+/// Firmware memory that the guest is granted access to.
+#[derive(Clone, Copy, Debug)]
+enum FwMemRegion {
+    /// Memory that has not been validated yet.
+    Unvalidated(MemoryRegion<PhysAddr>),
+    /// Already validated, by the IGVM loader or by the SVSM.
+    Validated(MemoryRegion<PhysAddr>),
+}
+
+/// Grants the guest VMPL access to `fw_region`, after validating and zeroing
+/// it if it is not validated yet.
+///
 /// # Safety
 ///
 /// The caller must have verified that the given physical memory region is
@@ -52,16 +64,21 @@ impl SevFWMetaData {
 unsafe fn validate_fw_mem_region(
     platform: &SnpPlatform,
     boot_params: &BootParams<'_>,
-    region: MemoryRegion<PhysAddr>,
+    fw_region: FwMemRegion,
 ) -> Result<(), SvsmError> {
-    let pstart = region.start();
-    let pend = region.end();
-
-    log::info!("Validating {pstart:#018x}-{pend:#018x}");
-
-    if boot_params.page_state_change_required() {
-        platform.page_state_change(region, PageStateChangeOp::Private)?;
-    }
+    let (region, validate) = match fw_region {
+        FwMemRegion::Unvalidated(region) => {
+            log::info!("Validating {region:#018x}");
+            if boot_params.page_state_change_required() {
+                platform.page_state_change(region, PageStateChangeOp::Private)?;
+            }
+            (region, true)
+        }
+        FwMemRegion::Validated(region) => {
+            log::info!("Granting access to {region:#018x}");
+            (region, false)
+        }
+    };
 
     for paddr in region.iter_pages(PageSize::Regular) {
         let guard = PerCPUPageMappingGuard::create_4k(paddr)?;
@@ -70,12 +87,13 @@ unsafe fn validate_fw_mem_region(
         // SAFETY: the virtual address mapping is known to point to the guest
         // physical address range supplied by the caller.
         unsafe {
-            platform.validate_virtual_page_range(
-                MemoryRegion::new(vaddr, PAGE_SIZE),
-                PageValidateOp::Validate,
-            )?;
-            rmp_grant_guest_access(vaddr, PageSize::Regular)?;
-            zero_mem_region(vaddr, vaddr + PAGE_SIZE);
+            if validate {
+                let vregion = MemoryRegion::new(vaddr, PAGE_SIZE);
+                platform.validate_virtual_page_range(vregion, PageValidateOp::Validate)?;
+                zero_mem_region(vregion.start(), vregion.end());
+            }
+            rmp_grant_guest_access(vaddr, PageSize::Regular)
+                .inspect_err(|_| log::info!("rmpadjust failed for addr {vaddr:#018x}"))?;
         }
     }
 
@@ -118,6 +136,8 @@ fn svsm_validated_fw_regions(
     merge_regions(regions)
 }
 
+/// Validates and zeroes the firmware memory that is not validated yet, and
+/// grants the guest access to all firmware memory.
 pub fn validate_fw_memory(
     platform: &SnpPlatform,
     boot_params: &BootParams<'_>,
@@ -136,7 +156,11 @@ pub fn validate_fw_memory(
         return Err(SvsmError::Firmware);
     }
 
-    for region in regions {
+    let unvalidated = regions.into_iter().map(FwMemRegion::Unvalidated);
+    let validated = fw_regions.into_iter().map(FwMemRegion::Validated);
+    // `validated` may contain some of the memory in `unvalidated`, so validate
+    // that memory before granting access to it.
+    for region in unvalidated.chain(validated) {
         // SAFETY: we've just checked that the firmware regions do not
         // overlap with the SVSM kernel
         unsafe { validate_fw_mem_region(platform, boot_params, region)? };
@@ -255,33 +279,6 @@ pub unsafe fn copy_tables_to_fw(
     unsafe {
         copy_secrets_page_to_fw(secrets_page, caa_page, kernel_region)?;
         zero_caa_page(caa_page)?;
-    }
-
-    Ok(())
-}
-
-/// Configures FW memory regions to grant guest VMPL permission as required.
-///
-/// # Safety
-///
-/// The caller must have verified that the firmware physical memory regions in
-/// `boot_params` are private to the CVM and that they do not alias SVSM
-/// memory.
-pub unsafe fn adjust_fw_mem(boot_params: &BootParams<'_>) -> Result<(), SvsmError> {
-    let fw_regions = boot_params.get_fw_regions();
-
-    for (i, region) in fw_regions.into_iter().enumerate() {
-        log::info!("Firmware region {i} at {region:#018x}");
-
-        for paddr in region.iter_pages(PageSize::Regular) {
-            let guard = PerCPUPageMappingGuard::create_4k(paddr)?;
-            let vaddr = guard.virt_addr();
-            // SAFETY: the address is known to be a guest page.
-            if let Err(e) = unsafe { rmp_grant_guest_access(vaddr, PageSize::Regular) } {
-                log::info!("rmpadjust failed for addr {vaddr:#018x}");
-                return Err(e);
-            }
-        }
     }
 
     Ok(())
