@@ -572,22 +572,26 @@ impl VMR {
 pub struct VMRMapping<V: Borrow<VMR>> {
     vmr: V,
     va: VirtAddr,
+    size: usize,
 }
 
 impl<V: Borrow<VMR>> VMRMapping<V> {
     pub fn new(vmr: V, mapping: Mapping) -> Result<Self, SvsmError> {
+        let size = mapping.mapping_size();
         let va = vmr.borrow().insert(mapping)?;
-        Ok(Self { vmr, va })
+        Ok(Self { vmr, va, size })
     }
 
     pub fn new_at(vmr: V, addr: VirtAddr, mapping: Mapping) -> Result<Self, SvsmError> {
+        let size = mapping.mapping_size();
         let va = vmr.borrow().insert_at(addr, mapping)?;
-        Ok(Self { vmr, va })
+        Ok(Self { vmr, va, size })
     }
 
     pub fn new_hint(vmr: V, addr: VirtAddr, mapping: Mapping) -> Result<Self, SvsmError> {
+        let size = mapping.mapping_size();
         let va = vmr.borrow().insert_hint(addr, mapping)?;
-        Ok(Self { vmr, va })
+        Ok(Self { vmr, va, size })
     }
 
     pub fn leak(self) -> VirtAddr {
@@ -597,6 +601,12 @@ impl<V: Borrow<VMR>> VMRMapping<V> {
 
     pub fn virt_addr(&self) -> VirtAddr {
         self.va
+    }
+
+    /// Returns the size of the mapping in bytes, as the [`Mapping`] reported
+    /// it when it was inserted.
+    pub fn size(&self) -> usize {
+        self.size
     }
 }
 
