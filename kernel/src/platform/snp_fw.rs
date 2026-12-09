@@ -17,8 +17,8 @@ use crate::platform::snp::SnpPlatform;
 use crate::platform::{PageStateChangeOp, PageValidateOp, SvsmPlatform};
 use crate::sev::ghcb::with_current_ghcb;
 use crate::sev::secrets_page;
-use crate::sev::utils::rmp_grant_guest_access;
-use crate::types::{GUEST_VMPL, PAGE_SIZE, PageSize};
+use crate::sev::utils::rmp_grant_guest_access_page;
+use crate::types::{GUEST_VMPL, PAGE_SIZE};
 use crate::utils::{MemoryRegion, zero_mem_region};
 use alloc::vec::Vec;
 
@@ -80,19 +80,20 @@ unsafe fn validate_fw_mem_region(
         }
     };
 
-    for paddr in region.iter_pages(PageSize::Regular) {
-        let guard = PerCPUPageMappingGuard::create_4k(paddr)?;
+    for (paddr, size) in region.iter_pages_largest() {
+        let len = usize::from(size);
+        let guard = PerCPUPageMappingGuard::create(paddr, paddr + len, 0)?;
         let vaddr = guard.virt_addr();
 
         // SAFETY: the virtual address mapping is known to point to the guest
         // physical address range supplied by the caller.
         unsafe {
             if validate {
-                let vregion = MemoryRegion::new(vaddr, PAGE_SIZE);
+                let vregion = MemoryRegion::new(vaddr, len);
                 platform.validate_virtual_page_range(vregion, PageValidateOp::Validate)?;
                 zero_mem_region(vregion.start(), vregion.end());
             }
-            rmp_grant_guest_access(vaddr, PageSize::Regular)
+            rmp_grant_guest_access_page(vaddr, size)
                 .inspect_err(|_| log::info!("rmpadjust failed for addr {vaddr:#018x}"))?;
         }
     }
