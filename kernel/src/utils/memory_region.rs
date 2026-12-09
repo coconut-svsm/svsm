@@ -320,6 +320,12 @@ where
     pub fn expand(&self, len: usize) -> Self {
         Self::new(self.start(), self.len() + len)
     }
+
+    /// Returns the smallest page-aligned memory region that contains this
+    /// region.
+    pub fn page_align(&self) -> Self {
+        Self::from_addresses(self.start().page_align(), self.end().page_align_up())
+    }
 }
 
 #[cfg(test)]
@@ -349,5 +355,24 @@ mod tests {
         let mut pages = region.iter_pages(PageSize::Regular);
         assert_eq!(pages.next(), Some(region.start()));
         assert_eq!(pages.last(), Some(region.start() + 15 * PAGE_SIZE));
+    }
+
+    #[test]
+    fn test_page_align() {
+        // (start, len) -> (start, len)
+        let cases = [
+            ((0x1000, 0), (0x1000, 0)),
+            ((0x1000, 0x1000), (0x1000, 0x1000)),
+            ((0x1000, 0x800), (0x1000, 0x1000)),
+            ((0x1000, 0x1800), (0x1000, 0x2000)),
+            ((0x1800, 0x800), (0x1000, 0x1000)),
+            ((0x1800, 0x1000), (0x1000, 0x2000)),
+            ((0x1ff0, 0x20), (0x1000, 0x2000)),
+        ];
+        for ((start, len), expected) in cases {
+            let region = MemoryRegion::new(VirtAddr::new(start), len).page_align();
+            let region = (usize::from(region.start()), region.len());
+            assert_eq!(region, expected, "start {start:#x} len {len:#x}");
+        }
     }
 }
