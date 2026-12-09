@@ -30,12 +30,17 @@ use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 ///
 /// * `vaddr` - The virtual address of the page to be made shared.
 ///
+/// # Panics
+///
+/// Panics if the page cannot be remapped as shared or if a failed page state
+/// change cannot be rolled back.
+///
 /// # Safety
 ///
 /// Converting the memory at `vaddr` must be safe within Rust's memory model.
 /// Notably any objects at `vaddr` must tolerate unsynchronized writes of any
-/// bit pattern.  In addition, the caller must take responsibility for
-/// returning a page to the private state if it is ever freed.
+/// bit pattern. The caller must have exclusive access to the page during
+/// conversion and must return it to the private state before freeing it.
 pub unsafe fn make_page_shared(vaddr: VirtAddr) -> Result<(), SvsmError> {
     // Revoke page validation before changing page state.
     // SAFETY: the caller verifies that the memory range is safe to convert.
@@ -51,10 +56,20 @@ pub unsafe fn make_page_shared(vaddr: VirtAddr) -> Result<(), SvsmError> {
     }
 
     // Ask the hypervisor to make the page shared.
-    SVSM_PLATFORM.page_state_change(
+    if let Err(err) = SVSM_PLATFORM.page_state_change(
         MemoryRegion::new(paddr, PAGE_SIZE),
         PageStateChangeOp::Shared,
-    )?;
+    ) {
+        // The host may have changed the page state before reporting an error.
+        // The local page table still maps the page as private.
+        // SAFETY: the caller guarantees that converting this page is safe.
+        if let Err(restore_err) = unsafe { restore_private_page(vaddr) } {
+            panic!(
+                "Failed to restore private page ({restore_err:?}) after sharing failed ({err:?})"
+            );
+        }
+        return Err(err);
+    }
 
     // Update the page tables to map the page as shared.
     with_pgtable_mut(|pg| pg.set_shared_4k(vaddr))
@@ -80,6 +95,17 @@ pub unsafe fn make_page_private(vaddr: VirtAddr) -> Result<(), SvsmError> {
     with_pgtable_mut(|pg| pg.set_encrypted_4k(vaddr))?;
     flush_tlb_global_sync_page(vaddr, PageSize::Regular);
 
+    // SAFETY: the page is now mapped as private and the caller guarantees
+    // that converting it is safe.
+    unsafe { restore_private_page(vaddr) }
+}
+
+/// Restores the private state and validation of a page with a private mapping.
+///
+/// # Safety
+///
+/// The page must be mapped as private, and validating the page must be safe.
+unsafe fn restore_private_page(vaddr: VirtAddr) -> Result<(), SvsmError> {
     // Ask the hypervisor to make the page private.
     let paddr = virt_to_phys(vaddr);
     SVSM_PLATFORM.page_state_change(
@@ -114,7 +140,7 @@ impl<T: FromZeros> SharedBox<T> {
         let page_box = PageBox::<MaybeUninit<T>>::try_new_zeroed()?;
         let vaddr = page_box.vaddr();
 
-        let ptr = NonNull::from(PageBox::leak(page_box)).cast::<T>();
+        let ptr = NonNull::from(PageBox::leak(page_box));
 
         for offset in (0..core::mem::size_of::<T>()).step_by(PAGE_SIZE) {
             // SAFETY: The memory marked shared was just allocated, so there is
@@ -132,13 +158,13 @@ impl<T: FromZeros> SharedBox<T> {
                         );
                     }
                 }
-                // SAFETY: we previously allocated these pages in this same function
+                // SAFETY: these pages came from a PageBox and are private again.
                 let _ = unsafe { PageBox::from_raw(ptr) };
                 return Err(e1);
             }
         }
 
-        Ok(Self { ptr })
+        Ok(Self { ptr: ptr.cast() })
     }
 }
 
