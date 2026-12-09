@@ -181,16 +181,20 @@ fn core_create_vcpu(params: &RequestParams) -> Result<(), SvsmReqError> {
 fn core_delete_vcpu(params: &RequestParams) -> Result<(), SvsmReqError> {
     let paddr = PhysAddr::from(params.rcx);
 
-    if !(paddr.is_page_aligned() && PERCPU_VMSAS.vmsa_exists(paddr)) {
+    if !paddr.is_page_aligned() {
         return Err(SvsmReqError::invalid_parameter());
     }
 
-    // Prevent races between PVALIDATE and VMSA/CAA changes
+    // Keep the lookup and teardown serialized against other deletes and
+    // changes to the page's validation or usage.
     let _lock = PVALIDATE_LOCK.lock_write();
+    if !PERCPU_VMSAS.vmsa_exists(paddr) {
+        return Err(SvsmReqError::invalid_parameter());
+    }
 
     // Map the VMSA
-    // SAFETY: the physical address is known to point to a VMSA which is not
-    // already mapped.
+    // SAFETY: the address belongs to a registered VMSA, and the write lock
+    // prevents another request from unregistering or invalidating it.
     let mut del_vmsa = unsafe { PerCPUMapping::<VMSA>::create(paddr)? };
 
     // Clear EFER.SVME on deleted VMSA. If the VMSA is executing
