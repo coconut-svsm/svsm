@@ -6,15 +6,17 @@
 
 extern crate alloc;
 
+use super::tasks::init_user_context;
 use super::{Task, TaskPointer};
 use crate::address::{Address, VirtAddr};
+use crate::cpu::X86ExceptionContext;
 use crate::cpu::percpu::current_task;
 use crate::error::SvsmError;
-use crate::fs::{Directory, FileHandle, open_read};
+use crate::fs::{Directory, FileHandle, open_read, open_root};
 use crate::mm::vm::{VMFileMappingFlags, VMR, VMRMapping};
 use crate::mm::zero_user_mem;
 use crate::mm::{USER_MEM_END, mmap_user};
-use crate::task::{create_user_task, finish_user_task, schedule};
+use crate::task::{TaskExitStatus, create_user_task, finish_user_task, schedule, terminate};
 use crate::types::PAGE_SIZE;
 use crate::utils::align_up;
 use alloc::boxed::Box;
@@ -203,6 +205,60 @@ fn load_elf(fh: &FileHandle, prep: &PreparedElf<'_>) -> Result<u64, SvsmError> {
     mmap_user(stack_addr, None, 0, user_stack_size, stack_flags)?;
 
     Ok(prep.entry)
+}
+
+/// How [`exec_current()`] failed.
+enum ExecError {
+    /// The old program is intact and gets the error.
+    Recoverable(SvsmError),
+    /// The old program was already removed. The error has been logged.
+    Fatal,
+}
+
+/// Replaces the program of the current task with a user-mode ELF binary.
+/// The task keeps its other resources, like its objects.
+///
+/// Only a task with a single user thread is supported.
+///
+/// # Arguments
+///
+/// * ctxt: The exception context of the current task, which is prepared for
+///   entering the new program on success.
+/// * path: Path of the binary, relative to the root directory of the task.
+///
+/// # Returns
+///
+/// `Ok(())` on success, [`Err(SvsmError)`] if the binary cannot be executed.
+/// The old program continues in that case.
+pub fn exec_current(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), SvsmError> {
+    match replace_program(ctxt, path) {
+        Ok(()) => Ok(()),
+        Err(ExecError::Recoverable(err)) => Err(err),
+        // replace_program() has returned, so everything it used is freed
+        // and terminate(), which does not return, leaks nothing.
+        Err(ExecError::Fatal) => terminate(Some(TaskExitStatus::Exception)),
+    }
+}
+
+/// Does the work of [`exec_current()`].
+fn replace_program(ctxt: &mut X86ExceptionContext, path: String) -> Result<(), ExecError> {
+    let task = current_task();
+    let fh = open_root(task.rootdir(), &path, true, false).map_err(ExecError::Recoverable)?;
+    let binary = map_binary(&task, &fh).map_err(ExecError::Recoverable)?;
+    let elf = prepare_elf(&binary, fh.size()).map_err(ExecError::Recoverable)?;
+
+    // The old program cannot be resumed after this point.
+    let entry = task
+        .munmap_user_all()
+        .and_then(|()| load_elf(&fh, &elf))
+        .map_err(|err| {
+            log::error!("Failed to load ELF binary {path}: {err:?}");
+            ExecError::Fatal
+        })?;
+
+    task.reset_fpu_state();
+    init_user_context(ctxt, entry);
+    Ok(())
 }
 
 /// Starts a new task and sets it up for loading and executing a user-mode
