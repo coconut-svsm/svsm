@@ -56,7 +56,9 @@ jobs:
         name: Enable Ubuntu source repositories
         run: |
           sudo sed -i 's/^Types: deb/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-          sudo apt-get update
+
+      - name: Apt update
+        run: sudo apt-get update
 
       - if: ${{ steps.qemu_cache.outputs.cache-hit != 'true' }}
         name: Build QEMU
