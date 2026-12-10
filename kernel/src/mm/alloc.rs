@@ -702,6 +702,8 @@ impl HeapMemoryRegion {
             reveal(spec_page_info);
             use_type_invariant(&self.perms.borrow().info);
             let tracked perm = self.perms.borrow().info.tracked_borrow(pfn);
+            reveal(PageInfoDb::wf_basic_at);
+            assert(PageInfoDb::wf_basic_at(*perm, pfn, self@.info.id()));
         }
         // SAFETY: we have checked that the pfn is valid via check_pfn() above.
         // Verification makes it safe enough.

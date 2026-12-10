@@ -56,6 +56,7 @@ pub(crate) unsafe fn ptr_write<T>(ptr: *mut T, v: T) {
 #[verus_spec(ret =>
     with Tracked(perm): Tracked<&FracTypedPerm<T>>
     requires
+        perm.ptr() == ptr,
         perm.readable(),
         perm.valid(),
     ensures
