@@ -220,7 +220,11 @@ impl RawRamFile {
         self.set_capacity(file_offset + len)?;
 
         while len > 0 {
-            let written = self.write_buffer_to_page(buffer, buffer_offset, current)?;
+            let written = match self.write_buffer_to_page(buffer, buffer_offset, current) {
+                Ok(written) => written,
+                Err(_) if buffer_offset > 0 => break,
+                Err(err) => return Err(err),
+            };
             current += written;
             buffer_offset += written;
             len -= written;
@@ -526,6 +530,54 @@ impl Directory for RamDirectory {
 mod tests {
     use super::*;
     use crate::mm::alloc::{DEFAULT_TEST_MEMORY_SIZE, TestRootMem};
+
+    /// A buffer of `size` bytes of 0xaa that fails to read from `fail_at`.
+    #[derive(Debug)]
+    struct FailingBuffer {
+        size: usize,
+        fail_at: usize,
+    }
+
+    impl Buffer for FailingBuffer {
+        fn read_buffer(&self, buf: &mut [u8], offset: usize) -> Result<usize, SvsmError> {
+            if offset >= self.fail_at {
+                return Err(SvsmError::Fault);
+            }
+            let len = buf.len().min(self.fail_at - offset);
+            buf[..len].fill(0xaa);
+            Ok(len)
+        }
+
+        fn size(&self) -> usize {
+            self.size
+        }
+    }
+
+    /// Checks that a write that fails after some bytes returns those bytes,
+    /// and that a write that fails at once returns the error.
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_ramfs_file_partial_write() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+
+        let file = RamFile::new();
+        let partial = FailingBuffer {
+            size: 2 * PAGE_SIZE,
+            fail_at: PAGE_SIZE + 100,
+        };
+        assert_eq!(file.write_buffer(&partial, 0).unwrap(), PAGE_SIZE + 100);
+        assert_eq!(file.size(), PAGE_SIZE + 100);
+
+        let failing = FailingBuffer {
+            size: 16,
+            fail_at: 0,
+        };
+        assert!(matches!(
+            file.write_buffer(&failing, 0),
+            Err(SvsmError::Fault)
+        ));
+        assert_eq!(file.size(), PAGE_SIZE + 100);
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "inline assembly")]

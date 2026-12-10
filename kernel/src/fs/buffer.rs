@@ -214,9 +214,11 @@ impl LineBuffer {
 
         while offset < len {
             let mut kernel_buffer: [u8; 16] = [0u8; 16];
-            let read = buffer
-                .read_buffer(&mut kernel_buffer, offset)
-                .map_err(|_| SvsmError::LogError)?;
+            let read = match buffer.read_buffer(&mut kernel_buffer, offset) {
+                Ok(read) => read,
+                Err(_) if offset > 0 => break,
+                Err(_) => return Err(SvsmError::LogError),
+            };
             self.write_buffer(&kernel_buffer[0..read], 0)?;
             offset += read;
         }
