@@ -11,11 +11,22 @@ use crate::error::SvsmError;
 use crate::locking::{RWLock, SpinLock};
 use crate::mm::PageRef;
 
-use core::cmp::min;
+use syscall::SeekMode;
 
 extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+
+/// Adds the signed offset of an lseek() to a base position.
+///
+/// Returns an error if the result would be negative or too large.
+pub(super) fn seek_target(base: usize, offset: i64) -> Result<usize, SvsmError> {
+    i64::try_from(base)
+        .ok()
+        .and_then(|base| base.checked_add(offset))
+        .and_then(|pos| usize::try_from(pos).ok())
+        .ok_or(SvsmError::FileSystem(FsError::inval()))
+}
 
 /// Represents a handle used for file operations in a thread-safe manner.
 #[derive(Debug)]
@@ -31,6 +42,8 @@ pub struct FileHandle {
     read: bool,
     /// True when file is open for writing
     write: bool,
+    /// True when every write goes to the end of the file
+    append: bool,
 }
 
 impl FileHandle {
@@ -41,7 +54,15 @@ impl FileHandle {
             current: SpinLock::new(0),
             read,
             write,
+            append: false,
         }
+    }
+
+    /// Makes every write of this handle go to the end of the file, wherever the
+    /// current file offset is, like the Linux `O_APPEND`.
+    pub fn with_append(mut self) -> Self {
+        self.append = true;
+        self
     }
 
     /// Check whether FileHandle is open for reading.
@@ -128,6 +149,15 @@ impl FileHandle {
     pub fn write(&self, buf: &[u8]) -> Result<usize, SvsmError> {
         self.check_write()?;
         let mut current = self.current.lock();
+        if self.append {
+            let (offset, written) = self.file.append(buf)?;
+            // The offset only moves if something was written.
+            if written > 0 {
+                *current = offset + written;
+            }
+            return Ok(written);
+        }
+
         let result = self.file.write(buf, *current);
         if let Ok(num) = result {
             *current += num;
@@ -149,6 +179,15 @@ impl FileHandle {
     pub fn write_buffer(&self, buffer: &dyn Buffer) -> Result<usize, SvsmError> {
         self.check_write()?;
         let mut current = self.current.lock();
+        if self.append {
+            let (offset, written) = self.file.append_buffer(buffer)?;
+            // The offset only moves if something was written.
+            if written > 0 {
+                *current = offset + written;
+            }
+            return Ok(written);
+        }
+
         let result = self.file.write_buffer(buffer, *current);
         if let Ok(bytes) = result {
             *current += bytes;
@@ -170,48 +209,50 @@ impl FileHandle {
     /// a problem during the truncate operation.
     pub fn truncate(&self, offset: usize) -> Result<usize, SvsmError> {
         self.check_write()?;
-        let mut current = self.current.lock();
-        let result = self.file.truncate(offset);
-        if let Ok(new_size) = result {
-            *current = current.min(new_size);
-        }
-        result
+        self.file.truncate(offset)
     }
 
-    fn seek_abs_locked(&self, current: &mut usize, pos: usize) {
-        *current = min(pos, self.file.size())
-    }
-
-    /// Change the current file offset to an absolute position.
+    /// Change the current file offset like the Linux lseek().
+    ///
+    /// The offset is added to the start of the file, the current file offset
+    /// or the end of the file, depending on the mode. The new file offset can
+    /// be after the end of the file. Reading there returns no data, and
+    /// writing extends the file with zeros.
+    ///
+    /// The file has no holes: all of it is data, followed by a hole at the
+    /// end. So [`SeekMode::Data`] keeps the offset, [`SeekMode::Hole`] moves it
+    /// to the end, and both fail if the offset is not inside the file.
     ///
     /// # Arguments
     ///
-    /// - `pos`: intended new file offset value.
-    pub fn seek_abs(&self, pos: usize) {
+    /// - `mode`: base the offset is added to, or what to look for.
+    /// - `offset`: signed value to add to the base, or where to start looking.
+    ///
+    /// # Returns
+    ///
+    /// The new file offset, or an error if it would be negative or too large,
+    /// or is not inside the file for [`SeekMode::Data`] and [`SeekMode::Hole`].
+    pub fn seek(&self, mode: SeekMode, offset: i64) -> Result<usize, SvsmError> {
         let mut current = self.current.lock();
-        self.seek_abs_locked(&mut current, pos)
-    }
-
-    /// Change the current file offset relative to the current position.
-    ///
-    /// # Arguments
-    ///
-    /// - `offset`: Signed value to add to current file position.
-    pub fn seek_rel(&self, offset: isize) {
-        let mut current = self.current.lock();
-        let pos = current.checked_add_signed(offset).unwrap_or(0);
-        self.seek_abs_locked(&mut current, pos);
-    }
-
-    /// Set the current file offset relative to the end of file.
-    ///
-    /// # Arguments
-    ///
-    /// - `offset`: Value to subtract from end-of-file position.
-    pub fn seek_end(&self, offset: usize) {
-        let mut current = self.current.lock();
-        let pos = self.file.size().saturating_sub(offset);
+        let pos = match mode {
+            SeekMode::Absolute => seek_target(0, offset)?,
+            SeekMode::Relative => seek_target(*current, offset)?,
+            SeekMode::End => seek_target(self.file.size(), offset)?,
+            SeekMode::Data | SeekMode::Hole => {
+                let size = self.file.size();
+                let pos = usize::try_from(offset)
+                    .ok()
+                    .filter(|pos| *pos < size)
+                    .ok_or(SvsmError::FileSystem(FsError::out_of_range()))?;
+                if matches!(mode, SeekMode::Hole) {
+                    size
+                } else {
+                    pos
+                }
+            }
+        };
         *current = pos;
+        Ok(pos)
     }
 
     /// Used to get the size of the file.
@@ -377,7 +418,7 @@ where
     for item in path_items {
         let dir_entry = current_dir.lookup_entry(item)?;
         current_dir = match dir_entry {
-            DirEntry::File(_) => return Err(SvsmError::FileSystem(FsError::file_not_found())),
+            DirEntry::File(_) => return Err(SvsmError::FileSystem(FsError::is_file())),
             DirEntry::Directory(dir) => dir,
         };
     }
@@ -437,7 +478,7 @@ where
             Err(_) => DirEntry::Directory(current_dir.create_directory(dir_name)?),
         };
         current_dir = match dir_entry {
-            DirEntry::File(_) => return Err(SvsmError::FileSystem(FsError::file_not_found())),
+            DirEntry::File(_) => return Err(SvsmError::FileSystem(FsError::is_file())),
             DirEntry::Directory(dir) => dir,
         };
     }
@@ -472,9 +513,32 @@ pub fn open_root(
     let dir_entry = current_dir.lookup_entry(file_name)?;
 
     match dir_entry {
-        DirEntry::Directory(_) => Err(SvsmError::FileSystem(FsError::file_not_found())),
+        DirEntry::Directory(_) => Err(SvsmError::FileSystem(FsError::is_dir())),
         DirEntry::File(f) => Ok(FileHandle::new(&f, read, write)),
     }
+}
+
+/// Looks up the file or directory a path refers to, starting at a given
+/// directory.
+///
+/// # Arguments
+///
+/// `root_dir`: Directory to start walking `path` from.
+/// `path`: Path of the entry. A path without any name, like `""` or `/`,
+/// refers to `root_dir` itself.
+///
+/// # Returns
+///
+/// [`Result<DirEntry, SvsmError>`]: [`Result`] containing the [`DirEntry`]
+/// the path refers to if it exists, [`SvsmError`] otherwise.
+pub fn lookup_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<DirEntry, SvsmError> {
+    let mut path_items = split_path_allow_empty(path);
+    let Some(entry_name) = path_items.next_back() else {
+        return Ok(DirEntry::Directory(root_dir));
+    };
+    let dir = walk_path(root_dir, path_items)?;
+
+    dir.lookup_entry(entry_name)
 }
 
 /// Open a file to get the file handle for further file operations.
@@ -569,13 +633,33 @@ pub fn opendir(path: &str) -> Result<Arc<dyn Directory>, SvsmError> {
 /// [`Result<FileHandle, SvsmError>`]: [`Result`] containing the [`FileHandle`]
 /// for the opened file if successful, [`SvsmError`] otherwise.
 pub fn create_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<FileHandle, SvsmError> {
-    let mut path_items = split_path(path)?;
-    let file_name = FileName::from(path_items.next_back().unwrap());
-    let current_dir = walk_path(root_dir, path_items)?;
-    let file = current_dir.create_file(file_name)?;
+    let file = create_file_root(root_dir, path)?;
 
     // File open for reading and writing
     Ok(FileHandle::new(&file, true, true))
+}
+
+/// Create a file with the given path from a given root directory, and return
+/// the file, so that it can be opened with any access.
+///
+/// # Argument
+///
+/// `root_dir`: Pointer to root directory object.
+/// `path`: path of the file to be created.
+///
+/// # Returns
+///
+/// [`Result<Arc<dyn File>, SvsmError>`]: [`Result`] containing the new file
+/// if successful, [`SvsmError`] otherwise.
+pub fn create_file_root(
+    root_dir: Arc<dyn Directory>,
+    path: &str,
+) -> Result<Arc<dyn File>, SvsmError> {
+    let mut path_items = split_path(path)?;
+    let file_name = FileName::from(path_items.next_back().unwrap());
+    let current_dir = walk_path(root_dir, path_items)?;
+
+    current_dir.create_file(file_name)
 }
 
 /// Create a file with the given path from the file-system root.
@@ -630,10 +714,14 @@ pub fn create_all(path: &str) -> Result<FileHandle, SvsmError> {
 /// # Returns
 ///
 /// [`Result<(), SvsmError>`]: [`Result`] containing the unit
-/// value if successful,  [`SvsmError`] otherwise.
+/// value if successful,  [`SvsmError`] otherwise. A path without any name,
+/// like `/`, refers to `root_dir` itself, which cannot be created.
 pub fn mkdir_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<(), SvsmError> {
-    let mut path_items = split_path(path)?;
-    let dir_name = FileName::from(path_items.next_back().unwrap());
+    let mut path_items = split_path_allow_empty(path);
+    let Some(dir_name) = path_items.next_back() else {
+        return Err(SvsmError::FileSystem(FsError::file_exists()));
+    };
+    let dir_name = FileName::from(dir_name);
     let current_dir = walk_path(root_dir, path_items)?;
 
     current_dir.create_directory(dir_name)?;
@@ -669,10 +757,13 @@ pub fn mkdir(path: &str) -> Result<(), SvsmError> {
 /// # Returns
 ///
 /// [`Result<(), SvsmError>`]: [`Result`] containing the unit
-/// value if successful,  [`SvsmError`] otherwise.
+/// value if successful,  [`SvsmError`] otherwise. A path without any name,
+/// like `/`, refers to `root_dir`, which is a directory.
 pub fn unlink_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<(), SvsmError> {
-    let mut path_items = split_path(path)?;
-    let entry_name = path_items.next_back().unwrap();
+    let mut path_items = split_path_allow_empty(path);
+    let Some(entry_name) = path_items.next_back() else {
+        return Err(SvsmError::FileSystem(FsError::is_dir()));
+    };
     let dir = walk_path(root_dir, path_items)?;
 
     match dir.lookup_entry(entry_name)? {
@@ -710,10 +801,13 @@ pub fn unlink(path: &str) -> Result<(), SvsmError> {
 ///
 /// Returns `Ok(())` on success and an `SvsmError` value otherwise. Failure
 /// cases can be if the directory is not empty or there is a concurrent removal
-/// in progress.
+/// in progress. A path without any name, like `/`, refers to `root_dir`,
+/// which cannot be removed.
 pub fn rmdir_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<(), SvsmError> {
-    let mut path_items = split_path(path)?;
-    let entry_name = path_items.next_back().unwrap();
+    let mut path_items = split_path_allow_empty(path);
+    let Some(entry_name) = path_items.next_back() else {
+        return Err(SvsmError::FileSystem(FsError::busy()));
+    };
     let dir = walk_path(root_dir, path_items)?;
 
     match dir.lookup_entry(entry_name)? {
@@ -837,36 +931,6 @@ pub fn truncate(fh: &FileHandle, offset: usize) -> Result<usize, SvsmError> {
 /// Current position of the file pointer.
 pub fn position(fh: &FileHandle) -> usize {
     fh.position()
-}
-
-/// Set the file offset to an absolute position.
-///
-/// # Arguements
-///
-/// - `fh`: Filehandle for the seek operation.
-/// - `pos`: new file offset value to be set.
-pub fn seek_abs(fh: &FileHandle, pos: usize) {
-    fh.seek_abs(pos)
-}
-
-/// Set the file offset relative to the current offset
-///
-/// # Arguements
-///
-/// - `fh`: Filehandle for the seek operation.
-/// - `offset`: Signed value to add to current file offset.
-pub fn seek_rel(fh: &FileHandle, offset: isize) {
-    fh.seek_rel(offset)
-}
-
-/// Set the file offset relative to end-of-file
-///
-/// # Arguements
-///
-/// - `fh`: Filehandle for the seek operation.
-/// - `offset`: Value to subtract from end-of-file offset.
-pub fn seek_end(fh: &FileHandle, offset: usize) {
-    fh.seek_end(offset)
 }
 
 #[cfg(test)]
@@ -1018,7 +1082,7 @@ mod tests {
 
         assert_eq!(fh.size(), 512);
 
-        fh.seek_abs(256);
+        fh.seek(SeekMode::Absolute, 256).unwrap();
         let buf2: [u8; 512] = [0xcc; 512];
         let result = write(&fh, &buf2).unwrap();
         assert_eq!(result, 512);
@@ -1026,7 +1090,7 @@ mod tests {
         assert_eq!(fh.size(), 768);
 
         let mut buf3: [u8; 1024] = [0; 1024];
-        fh.seek_abs(0);
+        fh.seek(SeekMode::Absolute, 0).unwrap();
         let result = read(&fh, &mut buf3).unwrap();
         assert_eq!(result, 768);
 
@@ -1044,6 +1108,89 @@ mod tests {
         // Cleanup
         unlink("test1/file1").unwrap();
         rmdir("test1").unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_lookup_root() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+        let _test_fs = TestFileSystemGuard::setup();
+
+        mkdir("test1").unwrap();
+        create("test1/file1").unwrap();
+        let root = opendir("/").unwrap();
+
+        // Paths without names refer to the starting directory.
+        assert!(lookup_root(root.clone(), "").unwrap().is_dir());
+        assert!(lookup_root(root.clone(), "/").unwrap().is_dir());
+
+        assert!(lookup_root(root.clone(), "test1").unwrap().is_dir());
+        assert!(lookup_root(root.clone(), "/test1/file1").unwrap().is_file());
+
+        // Lookup relative to a sub-directory.
+        let dir = opendir("test1").unwrap();
+        assert!(lookup_root(dir, "file1").unwrap().is_file());
+
+        // Entries that do not exist, and files used as directories.
+        lookup_root(root.clone(), "test2").unwrap_err();
+        lookup_root(root.clone(), "test1/file1/file2").unwrap_err();
+
+        // Cleanup
+        unlink("test1/file1").unwrap();
+        rmdir("test1").unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_create_file_root() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+        let _test_fs = TestFileSystemGuard::setup();
+
+        let root = opendir("/").unwrap();
+
+        // The file that is returned can be opened with any access.
+        let file = create_file_root(root.clone(), "new_file").unwrap();
+        let handle = FileHandle::new(&file, false, true);
+        assert_eq!(handle.write(b"abc").unwrap(), 3);
+        assert_eq!(open_read("new_file").unwrap().size(), 3);
+
+        // Creating it again fails.
+        let err = create_file_root(root.clone(), "new_file").err().unwrap();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::FileExists)));
+
+        // Cleanup
+        unlink("new_file").unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_path_type_errors() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+        let _test_fs = TestFileSystemGuard::setup();
+
+        mkdir("dir").unwrap();
+        create("dir/file").unwrap();
+
+        // A directory is not a file.
+        let err = open_rw("dir").unwrap_err();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::IsDir)));
+        // A path without any name is the root directory.
+        let err = unlink("/").unwrap_err();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::IsDir)));
+
+        // A file in the middle of a path is not a directory.
+        let err = open_rw("dir/file/other").unwrap_err();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::IsFile)));
+        let err = mkdir("dir/file/other").unwrap_err();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::IsFile)));
+
+        // A path that does not exist is not found.
+        let err = open_rw("dir/other").unwrap_err();
+        assert!(matches!(err, SvsmError::FileSystem(FsError::FileNotFound)));
+
+        // Cleanup
+        unlink("dir/file").unwrap();
+        rmdir("dir").unwrap();
     }
 
     #[test]

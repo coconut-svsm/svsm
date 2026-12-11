@@ -96,6 +96,8 @@ pub enum SvsmError {
     InvalidBytes,
     /// Error reported when converting to UTF-8
     InvalidUtf8,
+    /// A path passed by user mode is longer than `PATH_MAX`
+    PathTooLong,
     /// A fault occurred
     Fault,
     /// Errors related to firmware parsing
@@ -203,6 +205,8 @@ impl From<SvsmError> for SysCallError {
                 FsError::FileExists => SysCallError::EEXIST,
                 FsError::FileNotFound => SysCallError::ENOENT,
                 FsError::NotSupported => SysCallError::EOPNOTSUPP,
+                FsError::NameTooLong => SysCallError::ENAMETOOLONG,
+                FsError::FileTooBig => SysCallError::EFBIG,
                 // Linux reports access through a file descriptor that was
                 // not opened for it as a bad file descriptor.
                 FsError::BadHandle | FsError::ReadOnly | FsError::WriteOnly => SysCallError::EBADF,
@@ -210,6 +214,7 @@ impl From<SvsmError> for SysCallError {
                 FsError::NotEmpty => SysCallError::ENOTEMPTY,
                 FsError::IsFile => SysCallError::ENOTDIR,
                 FsError::IsDir => SysCallError::EISDIR,
+                FsError::OutOfRange => SysCallError::ENXIO,
                 FsError::PackIt(_) => SysCallError::EIO,
             },
 
@@ -219,6 +224,8 @@ impl From<SvsmError> for SysCallError {
             SvsmError::NotSupported => SysCallError::EOPNOTSUPP,
 
             SvsmError::InvalidAddress | SvsmError::Fault => SysCallError::EFAULT,
+
+            SvsmError::PathTooLong => SysCallError::ENAMETOOLONG,
 
             SvsmError::InvalidBytes | SvsmError::InvalidUtf8 | SvsmError::InvalidParameter => {
                 SysCallError::EINVAL

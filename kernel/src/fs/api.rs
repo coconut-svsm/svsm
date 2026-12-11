@@ -19,6 +19,9 @@ use packit::PackItError;
 pub type FileName = String;
 pub type FileNameRef<'a> = &'a str;
 
+/// The longest name of a file or directory, in bytes
+pub const NAME_MAX: usize = syscall::F_NAME_SIZE - 1;
+
 /// Represents the type of error occurred
 /// while doing SVSM filesystem operations.
 #[derive(Copy, Clone, Debug, Default)]
@@ -28,6 +31,8 @@ pub enum FsError {
     FileExists,
     FileNotFound,
     NotSupported,
+    NameTooLong,
+    FileTooBig,
     BadHandle,
     ReadOnly,
     WriteOnly,
@@ -35,6 +40,8 @@ pub enum FsError {
     NotEmpty,
     IsFile,
     IsDir,
+    /// The offset is not inside the file.
+    OutOfRange,
     PackIt(PackItError),
 }
 
@@ -70,6 +77,8 @@ impl FsError {
     impl_fs_err!(file_exists, FileExists);
     impl_fs_err!(file_not_found, FileNotFound);
     impl_fs_err!(not_supported, NotSupported);
+    impl_fs_err!(name_too_long, NameTooLong);
+    impl_fs_err!(file_too_big, FileTooBig);
     impl_fs_err!(bad_handle, BadHandle);
     impl_fs_err!(read_only, ReadOnly);
     impl_fs_err!(write_only, WriteOnly);
@@ -77,6 +86,7 @@ impl FsError {
     impl_fs_err!(not_empty, NotEmpty);
     impl_fs_err!(is_dir, IsDir);
     impl_fs_err!(is_file, IsFile);
+    impl_fs_err!(out_of_range, OutOfRange);
 }
 
 /// Represents file operations
@@ -138,6 +148,41 @@ pub trait File: Debug + Send + Sync {
     /// bytes written if successful, or an [`SvsmError`] if there was a problem
     /// during the write operation.
     fn write_buffer(&self, _buffer: &dyn Buffer, _offset: usize) -> Result<usize, SvsmError> {
+        Err(SvsmError::FileSystem(FsError::not_supported()))
+    }
+
+    /// Used to append the contents of a slice to the end of the file, like
+    /// [`File::append_buffer()`].
+    ///
+    /// # Arguments
+    ///
+    /// - `buf`: buffer which holds the contents to be written.
+    ///
+    /// # Returns
+    ///
+    /// [`Result<(usize, usize), SvsmError>`]: A [`Result`] containing the
+    /// offset the data was written at and the number of bytes written if
+    /// successful, or an [`SvsmError`] if the write failed.
+    fn append(&self, _buf: &[u8]) -> Result<(usize, usize), SvsmError> {
+        Err(SvsmError::FileSystem(FsError::not_supported()))
+    }
+
+    /// Used to append the contents of a buffer to the end of the file.
+    ///
+    /// Finding the end and writing must be one step, so that appends from
+    /// several handles do not overwrite each other. A file system that cannot
+    /// do that keeps this default, which does not support appending.
+    ///
+    /// # Arguments
+    ///
+    /// - `buffer`: buffer which holds the contents to be written.
+    ///
+    /// # Returns
+    ///
+    /// [`Result<(usize, usize), SvsmError>`]: A [`Result`] containing the
+    /// offset the data was written at and the number of bytes written if
+    /// successful, or an [`SvsmError`] if the write failed.
+    fn append_buffer(&self, _buffer: &dyn Buffer) -> Result<(usize, usize), SvsmError> {
         Err(SvsmError::FileSystem(FsError::not_supported()))
     }
 
