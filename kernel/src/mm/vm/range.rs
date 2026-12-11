@@ -457,23 +457,46 @@ impl VMR {
         let mut cursor = tree.find_mut(&addr);
         let node = cursor.remove().ok_or(SvsmError::Mem)?;
         self.unmap_vmm(&node);
+        self.flush_vmm(&node);
 
-        let range = node.range();
+        Ok(node)
+    }
+
+    /// Flushes the TLB entries of a [`VMM`] that was unmapped from this
+    /// region. The flush must complete before the pages of the [`VMM`] can
+    /// be freed or reassigned.
+    ///
+    /// # Arguments
+    ///
+    /// - `vmm` - Reference to the unmapped [`VMM`]
+    fn flush_vmm(&self, vmm: &VMM) {
+        let range = vmm.range();
         let region = MemoryRegion::from_addresses(range.0, range.1);
-        let pgsize = node.get_mapping().page_size();
+        let pgsize = vmm.get_mapping().page_size();
 
         if self.per_cpu {
             flush_tlb_global_percpu_range(region, pgsize);
         } else if let Some(ref pcid_set) = self.pcid_set {
-            // The page-table update above must complete before this
-            // shootdown. The synchronous flush must complete before the
-            // unmapped page can be freed or reassigned.
+            // The page-table update must complete before this shootdown.
+            // The synchronous flush must complete before the unmapped page
+            // can be freed or reassigned.
             pcid_set.flush_range(region, pgsize);
         } else {
             flush_tlb_global_sync_range(region, pgsize);
         }
+    }
 
-        Ok(node)
+    /// Removes all mappings from the RBTree
+    pub fn remove_all(&self) {
+        let mut tree = self.tree.lock_write();
+        let mut cursor = tree.front_mut();
+
+        // Each mapping is dropped, and its pages freed, only after its TLB
+        // entries are flushed.
+        while let Some(node) = cursor.remove() {
+            self.unmap_vmm(&node);
+            self.flush_vmm(&node);
+        }
     }
 
     /// Dump all [`VMM`] mappings in the RBTree. This function is included for
@@ -549,22 +572,26 @@ impl VMR {
 pub struct VMRMapping<V: Borrow<VMR>> {
     vmr: V,
     va: VirtAddr,
+    size: usize,
 }
 
 impl<V: Borrow<VMR>> VMRMapping<V> {
     pub fn new(vmr: V, mapping: Mapping) -> Result<Self, SvsmError> {
+        let size = mapping.mapping_size();
         let va = vmr.borrow().insert(mapping)?;
-        Ok(Self { vmr, va })
+        Ok(Self { vmr, va, size })
     }
 
     pub fn new_at(vmr: V, addr: VirtAddr, mapping: Mapping) -> Result<Self, SvsmError> {
+        let size = mapping.mapping_size();
         let va = vmr.borrow().insert_at(addr, mapping)?;
-        Ok(Self { vmr, va })
+        Ok(Self { vmr, va, size })
     }
 
     pub fn new_hint(vmr: V, addr: VirtAddr, mapping: Mapping) -> Result<Self, SvsmError> {
+        let size = mapping.mapping_size();
         let va = vmr.borrow().insert_hint(addr, mapping)?;
-        Ok(Self { vmr, va })
+        Ok(Self { vmr, va, size })
     }
 
     pub fn leak(self) -> VirtAddr {
@@ -574,6 +601,12 @@ impl<V: Borrow<VMR>> VMRMapping<V> {
 
     pub fn virt_addr(&self) -> VirtAddr {
         self.va
+    }
+
+    /// Returns the size of the mapping in bytes, as the [`Mapping`] reported
+    /// it when it was inserted.
+    pub fn size(&self) -> usize {
+        self.size
     }
 }
 

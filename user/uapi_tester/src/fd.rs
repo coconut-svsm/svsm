@@ -7,7 +7,7 @@
 //! Tests for the file descriptors of a task.
 
 use super::sys::{sys1, sys3};
-use userlib::{FileFlags, FileModes, Obj, SysCallError, SysNo, open, unlink};
+use userlib::{FileFlags, FileModes, Obj, SeekMode, SysCallError, SysNo, open, seek, unlink};
 
 /// Checks that standard output and standard error, the file descriptors 1 and
 /// 2, are the log and accept writes, and that standard input, the file
@@ -46,4 +46,29 @@ fn test_close_bad_descriptor() {
     assert_eq!(again, Err(SysCallError::EBADF));
 
     unlink(path).unwrap();
+}
+
+/// Checks that the binary of a running program cannot be opened for writing,
+/// like on Linux, but for reading.
+#[test]
+#[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+fn test_running_binary_is_busy() {
+    let path = c"/test/uapi_tester";
+    let size = |file| seek(&file, 0, SeekMode::End).unwrap();
+    let before = size(open(path, FileModes::READ, FileFlags::empty()).unwrap());
+    for mode in [
+        FileModes::WRITE,
+        FileModes::READ | FileModes::WRITE,
+        FileModes::READ | FileModes::TRUNC,
+    ] {
+        assert_eq!(
+            open(path, mode, FileFlags::empty()).unwrap_err(),
+            SysCallError::ETXTBSY
+        );
+    }
+    // The binary was not truncated.
+    assert_eq!(
+        size(open(path, FileModes::READ, FileFlags::empty()).unwrap()),
+        before
+    );
 }

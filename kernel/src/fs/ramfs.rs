@@ -299,6 +299,8 @@ impl RawRamFile {
 #[derive(Debug)]
 pub struct RamFile {
     rawfile: RWLock<RawRamFile>,
+    /// The access for writing and for executing the file
+    write_access: WriteAccess,
 }
 
 impl RamFile {
@@ -306,6 +308,7 @@ impl RamFile {
     pub fn new() -> Self {
         RamFile {
             rawfile: RWLock::new(RawRamFile::new()),
+            write_access: WriteAccess::default(),
         }
     }
 }
@@ -353,6 +356,10 @@ impl File for RamFile {
 
     fn mapping(&self, offset: usize) -> Option<PageRef> {
         self.rawfile.lock_read().mapping(offset)
+    }
+
+    fn write_access(&self) -> Option<&WriteAccess> {
+        Some(&self.write_access)
     }
 }
 

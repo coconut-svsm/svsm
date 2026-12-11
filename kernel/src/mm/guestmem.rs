@@ -884,17 +884,33 @@ impl UserPtr<c_char> {
     /// Allocates memory for the string and returns a `String`. A string that
     /// is longer than `PATH_MAX` fails with [`SvsmError::PathTooLong`].
     pub fn read_c_string(&self) -> Result<String, SvsmError> {
+        let buffer = self
+            .read_c_bytes(PATH_MAX - 1)?
+            .ok_or(SvsmError::PathTooLong)?;
+        String::from_utf8(buffer).map_err(|_| SvsmError::InvalidUtf8)
+    }
+
+    /// Reads the bytes of a null-terminated C string from the user space,
+    /// without the terminating null.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_len` - Maximum length of the string, without the null.
+    ///
+    /// # Returns
+    ///
+    /// The bytes of the string, or [`None`] if it is longer than `max_len`.
+    pub fn read_c_bytes(&self, max_len: usize) -> Result<Option<Vec<u8>>, SvsmError> {
         let mut buffer = Vec::new();
 
-        for offset in 0..PATH_MAX {
+        for offset in 0..=max_len {
             let current_ptr = self.offset(offset as isize)?;
-            let char_result = current_ptr.read()?;
-            match char_result {
-                0 => return String::from_utf8(buffer).map_err(|_| SvsmError::InvalidUtf8),
+            match current_ptr.read()? {
+                0 => return Ok(Some(buffer)),
                 c => buffer.push(c as u8),
             }
         }
-        Err(SvsmError::PathTooLong)
+        Ok(None)
     }
 }
 

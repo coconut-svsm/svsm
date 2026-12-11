@@ -28,6 +28,12 @@ mod fd;
 mod files;
 
 #[cfg(test)]
+mod fpu;
+
+#[cfg(test)]
+mod initstack;
+
+#[cfg(test)]
 mod sys;
 
 #[cfg(test)]

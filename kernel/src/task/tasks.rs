@@ -28,14 +28,16 @@ use crate::cpu::irqs_enable;
 use crate::cpu::irqs_enabled;
 use crate::cpu::percpu::{PerCpu, current_task};
 use crate::cpu::shadow_stack::init_shadow_stack;
-use crate::cpu::sse::sse_restore_context;
 use crate::cpu::sse::xsave_area_size;
+use crate::cpu::sse::{init_xsave_area, sse_restore_context};
 use crate::cpu::tlb::flush_tlb_pcid_sync;
-use crate::cpu::{X86ExceptionContext, X86InterruptFrame};
+use crate::cpu::{X86ExceptionContext, X86GeneralRegs, X86InterruptFrame};
 use crate::error::SvsmError;
-use crate::fs::{Directory, FileHandle, opendir, stdin_open, stdout_open};
-use crate::locking::RWLock;
+use crate::fs::{
+    DenyWrite, Directory, FileHandle, LogFile, log_file_open, opendir, stdin_open, stdout_open,
+};
 use crate::locking::SpinLockIrqSafe;
+use crate::locking::{RWLock, SpinLock};
 use crate::mm::pagetable::{PTEntryFlags, PageTable, new_pgtable};
 use crate::mm::vm::{Mapping, VMFileMappingFlags, VMKernelStack, VMR, VMRMapping};
 use crate::mm::{
@@ -200,6 +202,8 @@ pub enum TaskError {
     NotTerminated,
     // A closed task could not be removed from the task list
     CloseFailed,
+    // The arguments and the environment of a program do not fit on its stack
+    ArgListTooLong,
 }
 
 impl From<TaskError> for SvsmError {
@@ -373,7 +377,7 @@ pub struct Task {
     sched_state: TaskSchedState,
 
     /// User-visible name of task
-    name: Arc<str>,
+    name: RWLock<Arc<str>>,
 
     /// ID of the task
     id: u32,
@@ -390,19 +394,26 @@ pub struct Task {
     /// Link to wait queue
     waitlist_link: LinkedListAtomicLink,
 
-    /// Objects shared among threads within the same process
-    objs: Arc<RWLock<BTreeMap<ObjHandle, Arc<dyn Obj>>>>,
+    /// Objects shared among threads within the same process, detached when
+    /// the task terminates.
+    objs: RWLock<Option<ObjTable>>,
 
     /// The log the kernel writes its messages for this task to. It is also
     /// the standard output and error of the task, but user mode can close
     /// those descriptors or use them for other files.
     log: Arc<dyn Obj>,
 
+    /// The file behind `log`, which prefixes the lines with the task name.
+    log_file: Arc<LogFile>,
+
     /// Queue of tasks waiting for completion of this task.
     wait_queue: SpinLockIrqSafe<WaitQueue>,
 
     /// Exit status of the task
     exit_status: AtomicU32,
+
+    /// Keeps the binary of the user program the task runs from being written
+    exe: SpinLock<Option<DenyWrite>>,
 }
 
 // Expose the offsets of critical task fields to assembly.
@@ -421,6 +432,9 @@ pub const TASK_CUR_CPU_OFFSET: usize =
 unsafe impl Sync for Task {}
 
 pub type TaskPointer = Arc<Task>;
+
+/// The objects of a task, which its threads share.
+type ObjTable = Arc<RWLock<BTreeMap<ObjHandle, Arc<dyn Obj>>>>;
 
 intrusive_adapter!(pub TaskRunListAdapter = TaskPointer: Task { runlist_link => LinkedListAtomicLink });
 intrusive_adapter!(pub TaskListAdapter = TaskPointer: Task { list_link => LinkedListAtomicLink });
@@ -502,7 +516,7 @@ impl Task {
 
         let (task_mm, objtree) = {
             if let Some(ref parent_thread) = args.thread_of {
-                (parent_thread.mm.clone(), parent_thread.objs.clone())
+                (parent_thread.mm.clone(), parent_thread.obj_table()?)
             } else {
                 (
                     Arc::new(TaskMM::create(args.vm_user_range)?),
@@ -533,13 +547,16 @@ impl Task {
         };
 
         // The threads of a process share the log of the process.
-        let log = match args.thread_of {
-            Some(ref parent_thread) => parent_thread.log.clone(),
-            None => stdout_open(if &*args.name == "idle" {
-                "SVSM"
-            } else {
-                &args.name
-            }),
+        let (log, log_file) = match args.thread_of {
+            Some(ref parent_thread) => (parent_thread.log.clone(), parent_thread.log_file.clone()),
+            None => {
+                let log_file = log_file_open(if &*args.name == "idle" {
+                    "SVSM"
+                } else {
+                    &args.name
+                });
+                (stdout_open(&log_file), log_file)
+            }
         };
 
         let xsa = Self::allocate_xsave_area();
@@ -624,16 +641,18 @@ impl Task {
             pcid,
             page_table: RWLock::new(pgtable),
             sched_state: TaskSchedState::new(cpu.get_cpu_index()),
-            name: args.name,
+            name: RWLock::new(args.name),
             id: TASK_ID_ALLOCATOR.next_id(),
             rootdir: args.rootdir,
             list_link: LinkedListAtomicLink::default(),
             runlist_link: LinkedListAtomicLink::default(),
             waitlist_link: LinkedListAtomicLink::default(),
-            objs: objtree,
+            objs: RWLock::new(Some(objtree)),
             log,
+            log_file,
             wait_queue: SpinLockIrqSafe::new(WaitQueue::new()),
             exit_status: AtomicU32::new(TaskExitStatus::default().into()),
+            exe: SpinLock::new(None),
         });
 
         if args.thread_of.is_none() {
@@ -722,8 +741,37 @@ impl Task {
         self.stack_bounds
     }
 
-    pub fn get_task_name(&self) -> &Arc<str> {
-        &self.name
+    pub fn get_task_name(&self) -> Arc<str> {
+        self.name.lock_read().clone()
+    }
+
+    /// Sets the binary of the user program the task runs, which stays
+    /// protected from writes until the task runs another one or terminates.
+    pub fn set_exe(&self, exe: Option<DenyWrite>) {
+        *self.exe.lock() = exe;
+    }
+
+    /// Detaches a terminating task from its objects, which are closed when
+    /// the last task sharing them terminates, even if the tasks are kept.
+    pub fn close_objs(&self) {
+        let table = self.objs.lock_write().take();
+        // Close the objects after releasing the lock.
+        drop(table);
+    }
+
+    /// Returns the object table of the task, until it terminates.
+    fn obj_table(&self) -> Result<ObjTable, SvsmError> {
+        self.objs
+            .lock_read()
+            .clone()
+            .ok_or(ObjError::NotFound.into())
+    }
+
+    /// Renames the task and the prefix of the lines of its log, which its
+    /// threads share.
+    pub fn set_task_name(&self, name: Arc<str>) {
+        self.log_file.rename(&name);
+        *self.name.lock_write() = name;
     }
 
     pub fn get_task_id(&self) -> u32 {
@@ -903,10 +951,11 @@ impl Task {
     fn allocate_xsave_area() -> PageBox<[u8]> {
         let len = xsave_area_size() as usize;
         let xsa = PageBox::<[u8]>::try_new_slice(0u8, NonZeroUsize::new(len).unwrap());
-        if xsa.is_err() {
+        let Ok(mut xsa) = xsa else {
             panic!("Error while allocating xsave area");
-        }
-        xsa.unwrap()
+        };
+        init_xsave_area(&mut xsa);
+        xsa
     }
 
     pub fn wait_for_exit(&self) -> Option<IrqGuard> {
@@ -1005,6 +1054,38 @@ impl Task {
         vmr.remove(addr).map(|_| ())
     }
 
+    /// Removes all mappings from the user address space of this task.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` on success, `Err(SvsmError)` on failure.
+    pub fn munmap_user_all(&self) -> Result<(), SvsmError> {
+        let vmr = self.mm.user_range().ok_or(SvsmError::Mem)?;
+        vmr.remove_all();
+        Ok(())
+    }
+
+    /// Resets the FPU/SSE state of the running task to the initial state, as
+    /// a new task starts with. Must be called on the current task.
+    pub fn reset_fpu_state(&self) {
+        // Interrupts stay off so that a task switch cannot save the live
+        // registers into the area between clearing and restoring it.
+        let _irq = IrqGuard::new();
+        let addr = u64::from(self.xsa.vaddr());
+        // SAFETY: the XSAVE area is owned by this task and is only accessed
+        // by the context switch code of the current CPU, which cannot run
+        // with interrupts disabled, so nothing else accesses it while the
+        // slice exists. The area is sized for the enabled features, and
+        // init_xsave_area() fills it with a valid initial state.
+        unsafe {
+            init_xsave_area(core::slice::from_raw_parts_mut(
+                addr as *mut u8,
+                self.xsa.len(),
+            ));
+            sse_restore_context(addr);
+        }
+    }
+
     /// Adds an object to the current task.
     ///
     /// # Arguments
@@ -1020,7 +1101,8 @@ impl Task {
     ///
     /// This function will return an error if allocating the object handle fails.
     pub fn add_obj(&self, obj: Arc<dyn Obj>) -> Result<ObjHandle, SvsmError> {
-        let mut objs = self.objs.lock_write();
+        let table = self.obj_table()?;
+        let mut objs = table.lock_write();
         let last_key = objs
             .keys()
             .last()
@@ -1058,7 +1140,8 @@ impl Task {
     /// This function will return an error if allocating the object handle
     /// fails or the object id is already in use.
     pub fn add_obj_at(&self, obj: Arc<dyn Obj>, handle: ObjHandle) -> Result<ObjHandle, SvsmError> {
-        let mut objs = self.objs.lock_write();
+        let table = self.obj_table()?;
+        let mut objs = table.lock_write();
 
         if objs.get(&handle).is_some() {
             return Err(SvsmError::from(ObjError::Busy));
@@ -1085,7 +1168,7 @@ impl Task {
     /// This function will return an error if the object handle id does not
     /// exist in the current task.
     pub fn remove_obj(&self, id: ObjHandle) -> Result<Arc<dyn Obj>, SvsmError> {
-        self.objs
+        self.obj_table()?
             .lock_write()
             .remove(&id)
             .ok_or(ObjError::NotFound.into())
@@ -1107,7 +1190,7 @@ impl Task {
     /// This function will return an error if the object handle id does not exist
     /// in the current task.
     pub fn get_obj(&self, id: ObjHandle) -> Result<Arc<dyn Obj>, SvsmError> {
-        self.objs
+        self.obj_table()?
             .lock_read()
             .get(&id)
             .cloned()
@@ -1189,23 +1272,37 @@ unsafe fn run_user_task(info_ptr: *mut UserExecInfo, _unused: u64, ctxt: &mut X8
     // allocate_utask_stack() to move ownership to a new process.
     let info = unsafe { Box::from_raw(info_ptr) };
 
-    let entry = match exec(*info) {
+    let (entry, sp) = match exec(*info) {
         Ok(e) => e,
         Err(e) => {
             log::error!("Failed to load ELF binary: {e:?}");
-            terminate(None);
+            terminate(Some(TaskExitStatus::Exited(127)));
         }
     };
 
+    init_user_context(ctxt, entry, sp);
+}
+
+/// Prepares an exception context for entering a newly loaded user-mode
+/// program, with cleared general purpose registers.
+///
+/// # Arguments
+///
+/// * `ctxt` - The context used for the return to user mode.
+/// * `entry` - The entry point of the program.
+/// * `sp` - The initial stack pointer of the program.
+pub(super) fn init_user_context(ctxt: &mut X86ExceptionContext, entry: u64, sp: VirtAddr) {
+    ctxt.regs = X86GeneralRegs::default();
     ctxt.frame = X86InterruptFrame {
         rip: entry as usize,
         cs: (SVSM_USER_CS | SVSM_USER_CPL).into(),
         flags: EFLAGS_INIT | EFLAGS_IF,
-        rsp: (USER_MEM_END - 8).into(),
+        rsp: sp.into(),
         ss: (SVSM_USER_DS | SVSM_USER_CPL).into(),
     };
 
-    debug_assert!(is_aligned(ctxt.frame.rsp + 8, 16));
+    // Like on Linux, the stack pointer points to argc and is 16-byte aligned.
+    debug_assert!(is_aligned(ctxt.frame.rsp, 16));
 }
 
 /// # Safety
@@ -1229,9 +1326,135 @@ fn task_exit() {
 
 #[cfg(all(test, test_in_svsm))]
 mod tests {
-    use crate::task::{KernelThreadStartInfo, start_kernel_task, wait_for_termination};
+    use super::{Arc, TaskPointer};
+    use crate::cpu::percpu::current_task;
+    use crate::error::SvsmError;
+    use crate::fs::{FsError, FsObj, create, open_read, opendir, unlink};
+    use crate::locking::SpinLock;
+    use crate::syscall::ObjHandle;
+    use crate::task::{
+        KernelThreadStartInfo, TaskExitStatus, exec_user, schedule, start_kernel_task,
+        start_kernel_thread, wait_for_termination,
+    };
     use core::arch::asm;
     use core::arch::global_asm;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    fn rename_task(_: usize) {
+        let task = current_task();
+        task.set_task_name(Arc::from("renamed"));
+        assert_eq!(&*task.get_task_name(), "renamed");
+        log::info!("The log prefix is the new name");
+    }
+
+    fn open_and_exit(_: usize) {
+        let file = create("/close_objs_test").unwrap();
+        current_task()
+            .add_obj(Arc::new(FsObj::new_file(file)))
+            .unwrap();
+        // The task exits without closing the file.
+    }
+
+    /// Checks that a terminated task that is kept no longer holds its file.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_close_objs_on_terminate() {
+        let task = start_kernel_task(KernelThreadStartInfo::new(open_and_exit, 0), "close objs")
+            .expect("Failed to start the task");
+        wait_for_termination(task.clone());
+        let file = open_read("/close_objs_test").unwrap();
+        drop(
+            file.deny_write()
+                .expect("The file is still open for writing"),
+        );
+        drop(file);
+        unlink("/close_objs_test").unwrap();
+        drop(task);
+    }
+
+    /// The thread started by `share_objs_parent()`.
+    static SHARED_THREAD: SpinLock<Option<TaskPointer>> = SpinLock::new(None);
+    /// Set once the parent has terminated, for the thread to go on.
+    static SHARED_PARENT_GONE: AtomicBool = AtomicBool::new(false);
+    /// Set by the thread if it could still use the object of the parent.
+    static SHARED_OBJ_OPEN: AtomicBool = AtomicBool::new(false);
+
+    /// Opens a file for writing, starts a thread and exits.
+    fn share_objs_parent(_: usize) {
+        let file = create("/close_objs_shared").unwrap();
+        let handle = current_task()
+            .add_obj(Arc::new(FsObj::new_file(file)))
+            .unwrap();
+        let thread = start_kernel_thread(KernelThreadStartInfo::new(
+            share_objs_thread,
+            u32::from(handle) as usize,
+        ))
+        .expect("Failed to start the thread");
+        *SHARED_THREAD.lock() = Some(thread);
+    }
+
+    /// Checks that the file is still open after the parent terminated.
+    fn share_objs_thread(handle: usize) {
+        while !SHARED_PARENT_GONE.load(Ordering::Acquire) {
+            schedule();
+        }
+        let obj = current_task().get_obj(ObjHandle::new(handle as u32));
+        SHARED_OBJ_OPEN.store(obj.is_ok(), Ordering::Release);
+    }
+
+    /// Checks that shared objects stay open while one task runs, and are
+    /// closed once both terminated, even if both are kept.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_close_shared_objs() {
+        let is_text_busy = |err| matches!(err, SvsmError::FileSystem(FsError::TextBusy));
+
+        let parent = start_kernel_task(
+            KernelThreadStartInfo::new(share_objs_parent, 0),
+            "share objs",
+        )
+        .expect("Failed to start the task");
+        wait_for_termination(parent.clone());
+
+        // The thread still has the file open for writing.
+        let file = open_read("/close_objs_shared").unwrap();
+        assert!(is_text_busy(file.deny_write().unwrap_err()));
+
+        SHARED_PARENT_GONE.store(true, Ordering::Release);
+        let thread = SHARED_THREAD.lock().take().expect("No thread was started");
+        wait_for_termination(thread.clone());
+        assert!(SHARED_OBJ_OPEN.load(Ordering::Acquire));
+
+        // Both tasks are kept, but the file is no longer open for writing.
+        drop(
+            file.deny_write()
+                .expect("The file is still open for writing"),
+        );
+        drop(file);
+        unlink("/close_objs_shared").unwrap();
+        drop(thread);
+        drop(parent);
+    }
+
+    /// Checks that a task can be renamed.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_set_task_name() {
+        let task = start_kernel_task(KernelThreadStartInfo::new(rename_task, 0), "rename task")
+            .expect("Failed to start the rename task");
+        wait_for_termination(task.clone());
+        assert_eq!(&*task.get_task_name(), "renamed");
+    }
+
+    /// Checks that a user task whose binary cannot be loaded does not end
+    /// with the status of success.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_exec_failure_exit_status() {
+        let task = exec_user("/does-not-exist", opendir("/").unwrap()).unwrap();
+        wait_for_termination(task.clone());
+        assert_eq!(task.get_exit_status().unwrap(), TaskExitStatus::Exited(127));
+    }
 
     #[test]
     #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]

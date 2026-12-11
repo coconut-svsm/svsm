@@ -186,9 +186,14 @@ impl<'a> Iterator for Elf64ImageLoadSegmentIterator<'a> {
 
         // Retrieve the file range for this phdr
         let file_range = phdr.file_range();
-        // Extract the segment's file contents from the ELF file buffer
-        let file_contents =
-            &self.elf_file.elf_file_buf[file_range.offset_begin..file_range.offset_end];
+        // Extract the segment's file contents from the ELF file buffer. The
+        // offset of a segment without file contents is not checked against
+        // the size of the file, and like Linux, it does not matter.
+        let file_contents = if file_range.offset_begin == file_range.offset_end {
+            &[]
+        } else {
+            &self.elf_file.elf_file_buf[file_range.offset_begin..file_range.offset_end]
+        };
 
         Some(Elf64ImageLoadSegment {
             vaddr_range,
