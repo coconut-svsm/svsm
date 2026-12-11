@@ -79,6 +79,10 @@ pub fn exec(info: UserExecInfo) -> Result<u64, SvsmError> {
 /// Maps the whole file `fh` into the kernel address space of `task`, to parse
 /// the binary in it before loading it.
 fn map_binary<'a>(task: &'a Task, fh: &FileHandle) -> Result<VMRMapping<&'a VMR>, SvsmError> {
+    // An empty file cannot be mapped.
+    if fh.size() == 0 {
+        return Err(SvsmError::Elf(elf::ElfError::FileTooShort));
+    }
     task.mmap_kernel_guard(
         VirtAddr::new(0),
         Some(fh),
@@ -114,7 +118,7 @@ fn prepare_elf<'a>(binary: &'a VMRMapping<&VMR>, len: usize) -> Result<PreparedE
     // `len`, and the returned slice borrows `binary`, so the mapping lives as
     // long as the slice.
     let buf = unsafe { binary.to_slice::<u8>(len) };
-    let elf = Elf64File::read(buf).map_err(|_| SvsmError::Mem)?;
+    let elf = Elf64File::read(buf).map_err(SvsmError::Elf)?;
 
     let alloc_info = elf.image_load_vaddr_alloc_info();
     let virt_base = alloc_info.range.vaddr_begin;
