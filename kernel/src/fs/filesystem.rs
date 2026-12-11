@@ -28,6 +28,21 @@ pub(super) fn seek_target(base: usize, offset: i64) -> Result<usize, SvsmError> 
         .ok_or(SvsmError::FileSystem(FsError::inval()))
 }
 
+/// Keeps a file from being written while a program runs from it, see
+/// [`FileHandle::deny_write()`].
+#[derive(Debug)]
+pub struct DenyWrite {
+    file: Arc<dyn File>,
+}
+
+impl Drop for DenyWrite {
+    fn drop(&mut self) {
+        if let Some(access) = self.file.write_access() {
+            access.allow();
+        }
+    }
+}
+
 /// Represents a handle used for file operations in a thread-safe manner.
 #[derive(Debug)]
 pub struct FileHandle {
@@ -48,14 +63,39 @@ pub struct FileHandle {
 
 impl FileHandle {
     /// Create a new file handle instance.
-    pub fn new(file: &Arc<dyn File>, read: bool, write: bool) -> Self {
-        Self {
+    ///
+    /// # Returns
+    ///
+    /// The handle on success. [`FsError::TextBusy`] if the handle is for
+    /// writing and a program runs from the file.
+    pub fn new(file: &Arc<dyn File>, read: bool, write: bool) -> Result<Self, SvsmError> {
+        if write {
+            if let Some(access) = file.write_access() {
+                access.get()?;
+            }
+        }
+        Ok(Self {
             file: file.clone(),
             current: SpinLock::new(0),
             read,
             write,
             append: false,
+        })
+    }
+
+    /// Keeps the file from being written while a program runs from it.
+    ///
+    /// # Returns
+    ///
+    /// A guard, which allows writing again when it is dropped.
+    /// [`FsError::TextBusy`] if the file is open for writing.
+    pub fn deny_write(&self) -> Result<DenyWrite, SvsmError> {
+        if let Some(access) = self.file.write_access() {
+            access.deny()?;
         }
+        Ok(DenyWrite {
+            file: self.file.clone(),
+        })
     }
 
     /// Makes every write of this handle go to the end of the file, wherever the
@@ -85,7 +125,7 @@ impl FileHandle {
         }
     }
 
-    fn check_write(&self) -> Result<(), SvsmError> {
+    pub(super) fn check_write(&self) -> Result<(), SvsmError> {
         if !self.write {
             Err(SvsmError::FileSystem(FsError::read_only()))
         } else {
@@ -270,6 +310,16 @@ impl FileHandle {
 
     pub fn mapping(&self, offset: usize) -> Option<PageRef> {
         self.file.mapping(offset)
+    }
+}
+
+impl Drop for FileHandle {
+    fn drop(&mut self) {
+        if self.write {
+            if let Some(access) = self.file.write_access() {
+                access.put();
+            }
+        }
     }
 }
 
@@ -514,7 +564,7 @@ pub fn open_root(
 
     match dir_entry {
         DirEntry::Directory(_) => Err(SvsmError::FileSystem(FsError::is_dir())),
-        DirEntry::File(f) => Ok(FileHandle::new(&f, read, write)),
+        DirEntry::File(f) => FileHandle::new(&f, read, write),
     }
 }
 
@@ -636,7 +686,7 @@ pub fn create_root(root_dir: Arc<dyn Directory>, path: &str) -> Result<FileHandl
     let file = create_file_root(root_dir, path)?;
 
     // File open for reading and writing
-    Ok(FileHandle::new(&file, true, true))
+    FileHandle::new(&file, true, true)
 }
 
 /// Create a file with the given path from a given root directory, and return
@@ -701,7 +751,7 @@ pub fn create_all(path: &str) -> Result<FileHandle, SvsmError> {
 
     let file = current_dir.create_file(file_name)?;
 
-    Ok(FileHandle::new(&file, true, true))
+    FileHandle::new(&file, true, true)
 }
 
 /// Create a directory with the given path relative to a given root directory.
@@ -1150,7 +1200,7 @@ mod tests {
 
         // The file that is returned can be opened with any access.
         let file = create_file_root(root.clone(), "new_file").unwrap();
-        let handle = FileHandle::new(&file, false, true);
+        let handle = FileHandle::new(&file, false, true).unwrap();
         assert_eq!(handle.write(b"abc").unwrap(), 3);
         assert_eq!(open_read("new_file").unwrap().size(), 3);
 
@@ -1191,6 +1241,34 @@ mod tests {
         // Cleanup
         unlink("dir/file").unwrap();
         rmdir("dir").unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "inline assembly")]
+    fn test_deny_write() {
+        let _test_mem = TestRootMem::setup(DEFAULT_TEST_MEMORY_SIZE);
+        let _test_fs = TestFileSystemGuard::setup();
+
+        let is_text_busy = |err| matches!(err, SvsmError::FileSystem(FsError::TextBusy));
+
+        // A file open for writing cannot be executed.
+        let writer = create("file").unwrap();
+        let reader = open_read("file").unwrap();
+        assert!(is_text_busy(reader.deny_write().unwrap_err()));
+        drop(writer);
+
+        // A file that is executed cannot be opened for writing, but for
+        // reading, until the last program stops running from it.
+        let exe1 = reader.deny_write().unwrap();
+        let exe2 = reader.deny_write().unwrap();
+        assert!(is_text_busy(open_rw("file").unwrap_err()));
+        assert!(open_read("file").is_ok());
+        drop(exe1);
+        assert!(is_text_busy(open_write("file").unwrap_err()));
+        drop(exe2);
+        drop(open_rw("file").unwrap());
+
+        unlink("file").unwrap();
     }
 
     #[test]

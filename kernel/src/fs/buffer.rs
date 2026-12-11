@@ -5,14 +5,17 @@
 // Author: Joerg Roedel <jroedel@suse.de>
 
 extern crate alloc;
-use crate::address::VirtAddr;
+use crate::address::{Address, VirtAddr};
 #[cfg(feature = "enable-console-log")]
 use crate::console::console_write;
 use crate::error::SvsmError;
 use crate::fs::FsError;
 use crate::fs::log_buffer::log_write;
+use crate::mm::guestmem::UserPtr;
 use crate::mm::{copy_from_user, copy_to_user};
+use crate::types::PAGE_SIZE;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::{cmp, mem};
 
 pub trait Buffer {
@@ -141,6 +144,78 @@ impl Buffer for UserBuffer {
     }
 }
 
+/// A [`Buffer`] made of several buffers in user memory, one after the other,
+/// like the `iovec` array of the Linux `writev()` system call.
+#[derive(Debug)]
+pub struct UserIoVecBuffer {
+    /// Start and length of each buffer that is not empty.
+    segments: Vec<(VirtAddr, usize)>,
+    size: usize,
+}
+
+impl UserIoVecBuffer {
+    /// Makes a buffer of `segments`, the start and the length of each
+    /// buffer. Each buffer must be in user memory, so that an address that
+    /// cannot be written fails before anything is copied; only a fault while
+    /// copying can stop the copy halfway.
+    ///
+    /// # Returns
+    ///
+    /// The buffer on success, [`SvsmError::InvalidAddress`] if a buffer is
+    /// not in user memory, and [`SvsmError::InvalidParameter`] if the total
+    /// length overflows.
+    pub fn new(segments: impl IntoIterator<Item = (VirtAddr, usize)>) -> Result<Self, SvsmError> {
+        let mut size: usize = 0;
+        let segments = segments
+            .into_iter()
+            .filter(|&(_, len)| len != 0)
+            .map(|(addr, len)| {
+                UserPtr::<[u8]>::new(addr, len)?;
+                size = size.checked_add(len).ok_or(SvsmError::InvalidParameter)?;
+                Ok((addr, len))
+            })
+            .collect::<Result<Vec<_>, SvsmError>>()?;
+        Ok(Self { segments, size })
+    }
+}
+
+impl Buffer for UserIoVecBuffer {
+    /// Copies from the buffers, up to the first fault in user memory, which
+    /// is only an error if nothing was copied.
+    fn read_buffer(&self, buf: &mut [u8], offset: usize) -> Result<usize, SvsmError> {
+        let mut skip = offset;
+        let mut copied = 0;
+        for &(addr, len) in &self.segments {
+            if copied == buf.len() {
+                break;
+            }
+            if skip >= len {
+                skip -= len;
+                continue;
+            }
+            let mut src = addr + skip;
+            let mut left = cmp::min(len - skip, buf.len() - copied);
+            skip = 0;
+            // Copy up to each page boundary, so that the bytes before a
+            // page that faults are copied.
+            while left > 0 {
+                let chunk = cmp::min(left, PAGE_SIZE - src.page_offset());
+                if let Err(err) = copy_from_user(src, &mut buf[copied..copied + chunk]) {
+                    return if copied > 0 { Ok(copied) } else { Err(err) };
+                }
+                copied += chunk;
+                src = src + chunk;
+                left -= chunk;
+            }
+        }
+        Ok(copied)
+    }
+
+    fn size(&self) -> usize {
+        self.size
+    }
+}
+
 // With the value of 224 the Buffer struct will be exactly 256 bytes
 // large, avoiding memory waste due to internal fragmentation.
 const LINE_BUFFER_SIZE: usize = 224;
@@ -156,14 +231,24 @@ const _: () = assert!(mem::size_of::<LineBuffer>() == 256);
 
 impl LineBuffer {
     pub fn new<S: AsRef<str>>(component: S) -> Self {
-        let mut prefix = String::from("[");
-        prefix.push_str(component.as_ref());
-        prefix.push_str("] ");
         Self {
-            prefix,
+            prefix: Self::prefix(component.as_ref()),
             buffer: [0u8; LINE_BUFFER_SIZE],
             fill: 0,
         }
+    }
+
+    fn prefix(component: &str) -> String {
+        let mut prefix = String::from("[");
+        prefix.push_str(component);
+        prefix.push_str("] ");
+        prefix
+    }
+
+    /// Changes the component that prefixes the lines, including a line that
+    /// is not complete yet.
+    pub fn set_component(&mut self, component: &str) {
+        self.prefix = Self::prefix(component);
     }
 
     fn push(&mut self, b: u8) -> Result<(), SvsmError> {
@@ -204,9 +289,11 @@ impl LineBuffer {
 
         while offset < len {
             let mut kernel_buffer: [u8; 16] = [0u8; 16];
-            let read = buffer
-                .read_buffer(&mut kernel_buffer, offset)
-                .map_err(|_| SvsmError::LogError)?;
+            let read = match buffer.read_buffer(&mut kernel_buffer, offset) {
+                Ok(read) => read,
+                Err(_) if offset > 0 => break,
+                Err(_) => return Err(SvsmError::LogError),
+            };
             self.write_buffer(&kernel_buffer[0..read], 0)?;
             offset += read;
         }
@@ -230,5 +317,27 @@ impl Buffer for LineBuffer {
 
     fn size(&self) -> usize {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mm::USER_MEM_END;
+
+    #[test]
+    fn test_user_iovec_buffer_new() {
+        let user = VirtAddr::from(0x1000usize);
+
+        // Empty buffers are skipped and add nothing.
+        let buffer = UserIoVecBuffer::new([(user, 8), (USER_MEM_END, 0), (user, 4)]).unwrap();
+        assert_eq!(buffer.size(), 12);
+        assert_eq!(buffer.segments.len(), 2);
+
+        // A buffer that is not in user memory is refused, also after a good one.
+        let err = UserIoVecBuffer::new([(user, 8), (USER_MEM_END, 8)]).unwrap_err();
+        assert!(matches!(err, SvsmError::InvalidAddress));
+        let err = UserIoVecBuffer::new([(USER_MEM_END - 4, 8)]).unwrap_err();
+        assert!(matches!(err, SvsmError::InvalidAddress));
     }
 }

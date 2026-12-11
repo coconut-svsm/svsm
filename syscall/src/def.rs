@@ -55,6 +55,57 @@ pub const STDOUT_FILENO: u32 = 1;
 /// File descriptor of the standard error of a task, which is the log
 pub const STDERR_FILENO: u32 = 2;
 
+//
+// Types of the entries of the auxiliary vector, which the kernel puts on the
+// initial stack of a task after the environment.
+//
+/// End of the vector
+pub const AT_NULL: u64 = 0;
+/// Address of the program headers of the program
+pub const AT_PHDR: u64 = 3;
+/// Size of a program header
+pub const AT_PHENT: u64 = 4;
+/// Number of program headers
+pub const AT_PHNUM: u64 = 5;
+/// Size of a page
+pub const AT_PAGESZ: u64 = 6;
+/// Entry point of the program
+pub const AT_ENTRY: u64 = 9;
+/// Real user id
+pub const AT_UID: u64 = 11;
+/// Effective user id
+pub const AT_EUID: u64 = 12;
+/// Real group id
+pub const AT_GID: u64 = 13;
+/// Effective group id
+pub const AT_EGID: u64 = 14;
+/// Whether the program runs with more privileges than its caller
+pub const AT_SECURE: u64 = 23;
+/// Address of 16 random bytes
+pub const AT_RANDOM: u64 = 25;
+/// Address of the path name of the program
+pub const AT_EXECFN: u64 = 31;
+
+/// Maximum number of buffers of a vectored read or write
+pub const UIO_MAXIOV: usize = 1024;
+
+/// A buffer of `writev()`, which works like Linux `struct iovec`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct IoVec {
+    /// Start of the buffer
+    pub iov_base: u64,
+    /// Length of the buffer in bytes
+    pub iov_len: u64,
+}
+
+/// Code of `arch_prctl()` that sets the base of the FS segment, which holds
+/// the thread-local storage of a Linux program
+pub const ARCH_SET_FS: u64 = 0x1002;
+
+/// Code of `arch_prctl()` that reads the base of the FS segment
+pub const ARCH_GET_FS: u64 = 0x1003;
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes)]
 pub enum FileType {

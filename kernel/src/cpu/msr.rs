@@ -7,6 +7,7 @@
 use core::arch::asm;
 
 pub const SEV_GHCB: u32 = 0xC001_0130;
+pub const MSR_FS_BASE: u32 = 0xC000_0100;
 pub const MSR_GS_BASE: u32 = 0xC000_0101;
 
 pub fn read_msr(msr: u32) -> u64 {

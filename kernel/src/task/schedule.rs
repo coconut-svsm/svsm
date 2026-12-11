@@ -373,12 +373,7 @@ pub fn start_kernel_task<S: Into<Arc<str>>>(
 pub fn start_kernel_thread(start_info: KernelThreadStartInfo) -> Result<TaskPointer, SvsmError> {
     let current_task = current_task();
     let cpu = this_cpu();
-    let task = Task::create_thread(
-        cpu,
-        start_info,
-        current_task.get_task_name().clone(),
-        current_task,
-    )?;
+    let task = Task::create_thread(cpu, start_info, current_task.get_task_name(), current_task)?;
     TASKLIST.lock().list().push_back(task.clone());
 
     // Put task on the runqueue of this CPU
@@ -484,6 +479,10 @@ pub fn terminate(exit_status: Option<TaskExitStatus>) -> ! {
         current_task().set_exit_status(status);
     }
 
+    // Release the binary and the files of the task.
+    current_task().set_exe(None);
+    current_task().close_objs();
+
     current_task_terminated();
 
     // The current task will not run again, so switch to a different task.
@@ -588,6 +587,12 @@ unsafe fn switch_to(prev_task: Option<TaskPointer>, next_task: TaskPointer) -> O
             }
             cr3
         };
+
+        // Save and load the FS state of user mode on every switch.
+        if let Some(prev) = prev.as_ref() {
+            prev.save_fs();
+        }
+        (*next).load_fs();
 
         // Switch to new task
         let new_prev = switch_context(prev as usize, next as usize, cr3);
@@ -958,9 +963,14 @@ mod test {
     use super::start_kernel_task;
     use super::start_kernel_thread;
     use super::wait_for_termination;
-    use crate::address::Address;
+    use crate::address::{Address, VirtAddr};
+    use crate::cpu::fsbase::FsState;
+    use crate::cpu::msr::{MSR_FS_BASE, read_msr};
     use crate::cpu::percpu::{PERCPU_AREAS, current_task, this_cpu};
+    use crate::mm::USER_MEM_END;
     use crate::task::pcid::pcid_supported;
+    use crate::types::SVSM_USER_DS;
+    use core::arch::asm;
     use core::sync::atomic::AtomicBool;
     use core::sync::atomic::AtomicU32;
     use core::sync::atomic::AtomicUsize;
@@ -1014,6 +1024,104 @@ mod test {
         // Wait again for the task to terminate.  This should return
         // immediately.
         wait_for_termination(task);
+    }
+
+    static FS_SELECTOR_LOADED: AtomicBool = AtomicBool::new(false);
+    static FS_SELECTOR_TASK_DONE: AtomicBool = AtomicBool::new(false);
+
+    /// The FS state of the other task after it loaded a selector into FS.
+    const LOADED_FS: (u16, u64) = (SVSM_USER_DS | 3, 0);
+
+    fn fs_state() -> (u16, u64) {
+        let state = FsState::read();
+        (state.selector(), state.base())
+    }
+
+    fn fs_selector_task(_: usize) {
+        current_task().set_fs_base(VirtAddr::new(0x1000)).unwrap();
+        // Loading a selector into FS loads the base from the descriptor, as
+        // user mode can do without the kernel.
+        // SAFETY: the user data selector is valid, and the kernel does not
+        // use FS.
+        unsafe { asm!("mov fs, {0:x}", in(reg) LOADED_FS.0, options(nostack, preserves_flags)) };
+        assert_eq!(fs_state(), LOADED_FS);
+        assert_eq!(current_task().fs_base(), LOADED_FS.1);
+        FS_SELECTOR_LOADED.store(true, Ordering::Release);
+        while !FS_SELECTOR_TASK_DONE.load(Ordering::Acquire) {
+            schedule();
+            assert_eq!(fs_state(), LOADED_FS);
+        }
+    }
+
+    /// Checks that a selector loaded into FS, and the base it loaded, stay
+    /// with the task across task switches, instead of the base set before.
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_fs_selector_kept() {
+        let task = current_task();
+        task.set_fs_base(VirtAddr::new(0x2000)).unwrap();
+        FS_SELECTOR_LOADED.store(false, Ordering::Relaxed);
+        FS_SELECTOR_TASK_DONE.store(false, Ordering::Relaxed);
+        let other = start_kernel_task(
+            KernelThreadStartInfo::new(fs_selector_task, 0),
+            "test fs selector task",
+        )
+        .expect("Failed to start the FS selector task");
+
+        // Switch back and forth while the other task checks its state.
+        while !FS_SELECTOR_LOADED.load(Ordering::Acquire) {
+            schedule();
+        }
+        for _ in 0..10 {
+            schedule();
+            assert_eq!(fs_state(), (0, 0x2000));
+        }
+
+        FS_SELECTOR_TASK_DONE.store(true, Ordering::Release);
+        wait_for_termination(other);
+        assert_eq!(fs_state(), (0, 0x2000));
+        task.set_fs_base(VirtAddr::new(0)).unwrap();
+    }
+
+    static FS_BASE_TASK_DONE: AtomicBool = AtomicBool::new(false);
+
+    fn fs_base_task(_: usize) {
+        let task = current_task();
+        task.set_fs_base(VirtAddr::new(0x2000)).unwrap();
+        for _ in 0..10 {
+            schedule();
+            assert_eq!(read_msr(MSR_FS_BASE), 0x2000);
+        }
+        FS_BASE_TASK_DONE.store(true, Ordering::Release);
+    }
+
+    #[test]
+    #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
+    fn test_fs_base_switch() {
+        let task = current_task();
+        assert_eq!(task.fs_base(), 0);
+
+        // The base is for user memory only.
+        assert!(task.set_fs_base(USER_MEM_END).is_err());
+        assert_eq!(task.fs_base(), 0);
+
+        // Two tasks with a different base each see their own while they
+        // switch between each other.
+        task.set_fs_base(VirtAddr::new(0x1000)).unwrap();
+        FS_BASE_TASK_DONE.store(false, Ordering::Relaxed);
+        let other = start_kernel_task(
+            KernelThreadStartInfo::new(fs_base_task, 0),
+            "test fs base task",
+        )
+        .expect("Failed to start the FS base task");
+        while !FS_BASE_TASK_DONE.load(Ordering::Acquire) {
+            schedule();
+            assert_eq!(read_msr(MSR_FS_BASE), 0x1000);
+        }
+        wait_for_termination(other);
+        assert_eq!(read_msr(MSR_FS_BASE), 0x1000);
+
+        task.set_fs_base(VirtAddr::new(0)).unwrap();
     }
 
     #[cfg(test)]

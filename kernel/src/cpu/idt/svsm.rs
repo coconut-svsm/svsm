@@ -224,8 +224,6 @@ extern "C" fn ex_handler_invalid_opcode(ctxt: &mut X86ExceptionContext, vector: 
     // instruction yet. Until that exists, the instruction is kept
     // disabled, so that it raises #UD, and is emulated here.
     if user_mode(ctxt) && is_syscall_insn(ctxt) && can_resume_after_syscall(ctxt.frame.rip) {
-        let single_step = ctxt.frame.flags & RFlags::TF.bits() != 0;
-
         // The SYSCALL instruction was not executed, as it raised #UD
         // instead, so skip over it to resume after it, like a real SYSCALL
         // would.
@@ -243,8 +241,9 @@ extern "C" fn ex_handler_invalid_opcode(ctxt: &mut X86ExceptionContext, vector: 
         // because the instruction was emulated here instead of completed by
         // the processor. If TF was set at the time of the SYSCALL, call the
         // #DB handler now to simulate the single-step exception that would
-        // have been raised by the processor.
-        if single_step {
+        // have been raised by the processor. A successful execve() starts a
+        // new program with TF clear, so check the flags after the call.
+        if ctxt.frame.flags & RFlags::TF.bits() != 0 {
             ex_handler_debug(ctxt);
         }
     } else {
@@ -467,11 +466,14 @@ fn handle_system_call(ctxt: &mut X86ExceptionContext) {
     };
 
     ctxt.regs.rax = match nr {
+        SysNo::Writev => sys_writev(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
+        SysNo::ArchPrctl => sys_arch_prctl(ctxt.regs.rdi, ctxt.regs.rsi),
+        SysNo::SetTidAddress => sys_set_tid_address(ctxt.regs.rdi),
         SysNo::ExitGroup => sys_exit(ctxt.regs.rdi as u32),
         SysNo::Close => sys_close(ctxt.regs.rdi as u32),
         SysNo::Read => sys_read(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
         SysNo::Write => sys_write(ctxt.regs.rdi as u32, ctxt.regs.rsi, ctxt.regs.rdx),
-        SysNo::SvsmExec => sys_exec(ctxt.regs.rdi, ctxt.regs.rsi, ctxt.regs.rdx),
+        SysNo::Execve => sys_exec(ctxt.regs.rdi, ctxt.regs.rsi, ctxt.regs.rdx, ctxt),
         SysNo::Openat => sys_open(
             ctxt.regs.rdi as i32,
             ctxt.regs.rsi,

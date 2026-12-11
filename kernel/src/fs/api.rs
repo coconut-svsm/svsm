@@ -10,6 +10,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use core::fmt::Debug;
+use core::sync::atomic::{AtomicIsize, Ordering};
 
 use crate::error::SvsmError;
 use crate::fs::Buffer;
@@ -42,6 +43,8 @@ pub enum FsError {
     IsDir,
     /// The offset is not inside the file.
     OutOfRange,
+    /// The file is open for writing and executed at the same time.
+    TextBusy,
     PackIt(PackItError),
 }
 
@@ -87,6 +90,55 @@ impl FsError {
     impl_fs_err!(is_dir, IsDir);
     impl_fs_err!(is_file, IsFile);
     impl_fs_err!(out_of_range, OutOfRange);
+    impl_fs_err!(text_busy, TextBusy);
+}
+
+/// Counts the writers of a file and the programs running from it, which
+/// exclude each other, like `i_writecount` of a Linux inode: a positive value
+/// counts writers, a negative value counts running programs.
+#[derive(Debug, Default)]
+pub struct WriteAccess(AtomicIsize);
+
+impl WriteAccess {
+    /// Adds a writer, until [`WriteAccess::put()`].
+    ///
+    /// # Returns
+    ///
+    /// [`FsError::TextBusy`] if a program runs from the file.
+    pub fn get(&self) -> Result<(), SvsmError> {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n >= 0).then(|| n.checked_add(1)).flatten()
+            })
+            .map(|_| ())
+            .map_err(|_| SvsmError::FileSystem(FsError::text_busy()))
+    }
+
+    /// Removes a writer added by [`WriteAccess::get()`].
+    pub fn put(&self) {
+        let old = self.0.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(old > 0);
+    }
+
+    /// Adds a program running from the file, until [`WriteAccess::allow()`].
+    ///
+    /// # Returns
+    ///
+    /// [`FsError::TextBusy`] if the file is open for writing.
+    pub fn deny(&self) -> Result<(), SvsmError> {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n <= 0).then(|| n.checked_sub(1)).flatten()
+            })
+            .map(|_| ())
+            .map_err(|_| SvsmError::FileSystem(FsError::text_busy()))
+    }
+
+    /// Removes a program added by [`WriteAccess::deny()`].
+    pub fn allow(&self) {
+        let old = self.0.fetch_add(1, Ordering::AcqRel);
+        debug_assert!(old < 0);
+    }
 }
 
 /// Represents file operations
@@ -220,6 +272,12 @@ pub trait File: Debug + Send + Sync {
     fn mapping(&self, _offset: usize) -> Option<PageRef> {
         None
     }
+
+    /// Returns the writer and program count of the file, or [`None`] if the
+    /// file cannot be executed.
+    fn write_access(&self) -> Option<&WriteAccess> {
+        None
+    }
 }
 
 /// Represents directory operations
@@ -346,5 +404,38 @@ impl DirectoryEntry {
     /// A new [`DirectoryEntry`] instance.
     pub fn new(name: FileName, entry: DirEntry) -> Self {
         DirectoryEntry { name, entry }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_text_busy(res: Result<(), SvsmError>) -> bool {
+        matches!(res, Err(SvsmError::FileSystem(FsError::TextBusy)))
+    }
+
+    #[test]
+    fn test_write_access() {
+        let access = WriteAccess::default();
+
+        // Writers keep programs from running from the file.
+        access.get().unwrap();
+        access.get().unwrap();
+        assert!(is_text_busy(access.deny()));
+        access.put();
+        assert!(is_text_busy(access.deny()));
+        access.put();
+
+        // Programs running from the file keep writers out.
+        access.deny().unwrap();
+        access.deny().unwrap();
+        assert!(is_text_busy(access.get()));
+        access.allow();
+        assert!(is_text_busy(access.get()));
+        access.allow();
+
+        access.get().unwrap();
+        access.put();
     }
 }
