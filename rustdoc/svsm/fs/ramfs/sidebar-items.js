@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_FILE_SIZE"],"fn":["check_name"],"struct":["RamDirectory","RamFile","RawRamDirectory","RawRamFile"]};
