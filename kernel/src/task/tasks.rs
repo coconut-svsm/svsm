@@ -1005,6 +1005,17 @@ impl Task {
         vmr.remove(addr).map(|_| ())
     }
 
+    /// Removes all mappings from the user address space of this task.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` on success, `Err(SvsmError)` on failure.
+    pub fn munmap_user_all(&self) -> Result<(), SvsmError> {
+        let vmr = self.mm.user_range().ok_or(SvsmError::Mem)?;
+        vmr.remove_all();
+        Ok(())
+    }
+
     /// Adds an object to the current task.
     ///
     /// # Arguments
