@@ -6,11 +6,10 @@
 
 use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::apic::{clear_pending_interrupts, use_apic_emulation};
-use crate::cpu::percpu::{PERCPU_AREAS, PERCPU_VMSAS, this_cpu};
+use crate::cpu::percpu::{PERCPU_AREAS, PERCPU_VMSAS, guest_vmsa_ref};
 use crate::cpu::{flush_tlb_global_sync, flush_tlb_global_sync_page};
 use crate::error::SvsmError;
 use crate::locking::RWLock;
-use crate::mm::virtualrange::{VIRT_ALIGN_2M, VIRT_ALIGN_4K};
 use crate::mm::{PerCPUMapping, PerCPUPageMappingGuard};
 use crate::mm::{valid_phys_region, writable_phys_addr};
 #[cfg(feature = "uefivars")]
@@ -34,7 +33,7 @@ use crate::sev::utils::{
     rmp_revoke_guest_access, rmp_set_guest_vmsa,
 };
 use crate::sev::vmsa::VMSAControl;
-use crate::types::{PAGE_SIZE, PAGE_SIZE_2M, PageSize};
+use crate::types::{PAGE_SIZE, PageSize};
 use crate::utils::{MemoryRegion, zero_mem_region};
 use cpuarch::vmsa::VMSA;
 use zerocopy::{FromBytes, IntoBytes};
@@ -97,7 +96,6 @@ fn check_vmsa(new: &VMSA, sev_features: u64, svme_mask: u64) -> bool {
         && new.sev_features == sev_features
 }
 
-/// per-cpu request mapping area size (1GB)
 fn core_create_vcpu(params: &RequestParams) -> Result<(), SvsmReqError> {
     let paddr = PhysAddr::from(params.rcx);
     let pcaa = PhysAddr::from(params.rdx);
@@ -309,11 +307,13 @@ fn core_pvalidate_one(entry: u64) -> Result<(), SvsmReqError> {
         return Err(SvsmReqError::invalid_parameter());
     }
 
-    let (page_size_bytes, valign, huge) = match entry & 3 {
-        0 => (PAGE_SIZE, VIRT_ALIGN_4K, PageSize::Regular),
-        1 => (PAGE_SIZE_2M, VIRT_ALIGN_2M, PageSize::Huge),
+    let huge = match entry & 3 {
+        0 => PageSize::Regular,
+        1 => PageSize::Huge,
         _ => return Err(SvsmReqError::invalid_parameter()),
     };
+
+    let page_size_bytes = usize::from(huge);
 
     let valid = match (entry & 4) == 4 {
         true => PvalidateOp::Valid,
@@ -335,7 +335,7 @@ fn core_pvalidate_one(entry: u64) -> Result<(), SvsmReqError> {
         return Err(SvsmReqError::invalid_address());
     }
 
-    let guard = PerCPUPageMappingGuard::create(paddr, paddr + page_size_bytes, valign)?;
+    let guard = PerCPUPageMappingGuard::create(paddr, huge)?;
     let vaddr = guard.virt_addr();
 
     if valid == PvalidateOp::Invalid {
@@ -478,7 +478,7 @@ fn core_remap_ca(params: &RequestParams) -> Result<(), SvsmReqError> {
     // ensure that any pending lazy EOI has been processed.
     clear_pending_interrupts();
 
-    let mut vmsa_ref = this_cpu().guest_vmsa_ref();
+    let mut vmsa_ref = guest_vmsa_ref();
     let caa = vmsa_ref.caa_phys();
 
     // Check if address is not used as VMSA or CAA already and update

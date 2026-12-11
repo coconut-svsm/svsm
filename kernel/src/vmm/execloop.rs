@@ -6,7 +6,7 @@
 
 use super::GuestExitMessage;
 use crate::cpu::apic::{ai_handle_intercepts, update_apic_emulation};
-use crate::cpu::percpu::{GuestVmsaRef, this_cpu};
+use crate::cpu::percpu::{GuestVmsaRef, guest_vmsa_ref, update_guest_mappings};
 use crate::cpu::{IrqGuard, flush_tlb_global_sync};
 use crate::mm::TryPtr;
 use crate::protocols::errors::SvsmReqError;
@@ -74,16 +74,14 @@ fn get_svsm_request_message(vmsa_ref: &mut GuestVmsaRef) -> Option<GuestExitMess
 }
 
 pub fn enter_guest(mut regs: RequestOutput) -> GuestExitMessage {
-    let cpu = this_cpu();
-
     // If no VMSA or CAA are configured, then the guest cannot be entered.
-    if cpu.update_guest_mappings().is_err() {
+    if update_guest_mappings().is_err() {
         return GuestExitMessage::NoMappings;
     }
 
     loop {
         // Modify guest registers before disabling interrupts.
-        let mut vmsa_ref = cpu.guest_vmsa_ref();
+        let mut vmsa_ref = guest_vmsa_ref();
         let caa_addr = vmsa_ref.caa();
         let vmsa = vmsa_ref.vmsa();
 
@@ -120,14 +118,14 @@ pub fn enter_guest(mut regs: RequestOutput) -> GuestExitMessage {
 
         // If no mapping exists, then indicate to the caller that the guest
         // exited with no valid mappings.
-        if cpu.update_guest_mappings().is_err() {
+        if update_guest_mappings().is_err() {
             return GuestExitMessage::NoMappings;
         }
 
         // Obtain a reference to the VMSA just long enough to extract the
         // request parameters.
         {
-            let mut vmsa_ref = cpu.guest_vmsa_ref();
+            let mut vmsa_ref = guest_vmsa_ref();
             let vmsa = vmsa_ref.vmsa();
 
             // Clear EFER.SVME in guest VMSA.

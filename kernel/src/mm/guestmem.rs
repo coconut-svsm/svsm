@@ -13,13 +13,16 @@ use crate::insn_decode::{InsnError, InsnMachineMem};
 use crate::mm::{
     USER_MEM_END, USER_MEM_START, memory::valid_phys_region, ptguards::PerCPUPageMappingGuard,
 };
+use crate::types::PAGE_SIZE;
 use crate::utils::MemoryRegion;
+use crate::utils::vec::vec_sized;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::borrow::Borrow;
 use core::ffi::c_char;
 use core::mem::{MaybeUninit, size_of};
+use core::ops::Range;
 use core::ptr::{self, NonNull};
 use core::slice;
 use syscall::PATH_MAX;
@@ -40,6 +43,14 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 /// Any safety requirements for accessing raw pointers apply here as well.
 #[inline]
 pub unsafe fn read_u8(v: VirtAddr) -> Result<u8, SvsmError> {
+    // SAFETY: The caller guarantees that the byte may be read.
+    unsafe { read_u8_with_fixup::<false>(v) }
+}
+
+/// # Safety
+/// The caller must guarantee that reading the byte is appropriate if mapped.
+#[inline]
+unsafe fn read_u8_with_fixup<const EARLY: bool>(v: VirtAddr) -> Result<u8, SvsmError> {
     let mut rcx: u64;
     let mut val: u64;
 
@@ -54,9 +65,17 @@ pub unsafe fn read_u8(v: VirtAddr) -> Result<u8, SvsmError> {
              ".quad (1b)",
              ".quad (2b)",
              ".popsection",
+             ".if {early}",
+             ".pushsection \"__early_exception_table\",\"a\"",
+             ".balign 16",
+             ".quad (1b)",
+             ".quad (2b)",
+             ".popsection",
+             ".endif",
                 in(reg) v.bits(),
                 out("rax") val,
                 out("rcx") rcx,
+                early = const EARLY as usize,
                 options(att_syntax, nostack));
     }
 
@@ -426,6 +445,18 @@ impl<T> TryPtr<T> {
     #[inline]
     pub fn offset(&self, count: isize) -> Self {
         TryPtr::from_ptr(self.ptr.wrapping_offset(count))
+    }
+}
+
+#[cfg(target_os = "none")]
+impl TryPtr<u8> {
+    /// Read a byte with fault recovery available under the early or normal IDT.
+    ///
+    /// # Safety
+    /// The caller must verify that the byte may be read if the address is mapped.
+    pub(crate) unsafe fn read_early(&self) -> Result<u8, SvsmError> {
+        // SAFETY: The caller guarantees that the byte may be read.
+        unsafe { read_u8_with_fixup::<true>(VirtAddr::from(self.ptr)) }
     }
 }
 
@@ -1023,6 +1054,39 @@ fn checked_guest_region(start: PhysAddr, size: usize) -> Result<MemoryRegion<Phy
     Ok(region)
 }
 
+fn checked_guest_copy_region(
+    start: PhysAddr,
+    size: usize,
+) -> Result<MemoryRegion<PhysAddr>, SvsmError> {
+    let end = start
+        .checked_add(size)
+        .and_then(|end| end.checked_page_align_up())
+        .ok_or(SvsmError::Mem)?;
+    if start.page_align() == end {
+        return Err(SvsmError::InvalidAddress);
+    }
+
+    checked_guest_region(start, size)
+}
+
+fn copy_guest_chunks(
+    region: MemoryRegion<PhysAddr>,
+    mut copy: impl FnMut(GuestPtr<'_, [u8]>, Range<usize>) -> Result<(), SvsmError>,
+) -> Result<(), SvsmError> {
+    let mut offset = 0;
+    while offset < region.len() {
+        let addr = region.start() + offset;
+        let within_page = addr.page_offset();
+        let len = (region.len() - offset).min(PAGE_SIZE - within_page);
+        let mapping = PerCPUPageMappingGuard::create_4k(addr.page_align())?;
+
+        copy(mapping.guest_slice(within_page, len)?, offset..offset + len)?;
+        offset += len;
+    }
+
+    Ok(())
+}
+
 /// Reads a slice of bytes from a physical address region outside of SVSM use.
 ///
 /// # Arguments
@@ -1039,13 +1103,8 @@ fn checked_guest_region(start: PhysAddr, size: usize) -> Result<MemoryRegion<Phy
 /// If the physical address region is not allocated to the guest, it returns
 ///   `Err(SvsmError::InvalidAddress)`.
 pub fn copy_slice_from_guest(src: PhysAddr, dst: &mut [u8]) -> Result<(), SvsmError> {
-    let src_end = src
-        .checked_add(dst.len())
-        .and_then(|end| end.checked_page_align_up())
-        .ok_or(SvsmError::Mem)?;
-    PerCPUPageMappingGuard::create(src.page_align(), src_end, 0)?
-        .guest_slice::<u8>(src.page_offset(), dst.len())?
-        .read_to_slice(dst)
+    let region = checked_guest_copy_region(src, dst.len())?;
+    copy_guest_chunks(region, |guest, range| guest.read_to_slice(&mut dst[range]))
 }
 
 /// Writes a slice of bytes to a physical address region outside of SVSM use.
@@ -1064,13 +1123,8 @@ pub fn copy_slice_from_guest(src: PhysAddr, dst: &mut [u8]) -> Result<(), SvsmEr
 /// If the physical address region is not allocated to the guest, it returns
 ///   `Err(SvsmError::InvalidAddress)`.
 pub fn copy_slice_to_guest(src: &[u8], dst: PhysAddr) -> Result<(), SvsmError> {
-    let dst_end = dst
-        .checked_add(src.len())
-        .and_then(|end| end.checked_page_align_up())
-        .ok_or(SvsmError::Mem)?;
-    PerCPUPageMappingGuard::create(dst.page_align(), dst_end, 0)?
-        .guest_slice::<u8>(dst.page_offset(), src.len())?
-        .write_from_slice(src)
+    let region = checked_guest_copy_region(dst, src.len())?;
+    copy_guest_chunks(region, |guest, range| guest.write_from_slice(&src[range]))
 }
 
 /// Reads a vector of bytes from a physical address region outside of SVSM use.
@@ -1090,13 +1144,10 @@ pub fn copy_slice_to_guest(src: &[u8], dst: PhysAddr) -> Result<(), SvsmError> {
 /// If the physical address region is not allocated to the guest, it returns
 ///   `Err(SvsmError::InvalidAddress)`.
 pub fn read_bytes_from_guest(src: PhysAddr, size: usize) -> Result<Vec<u8>, SvsmError> {
-    let src_end = src
-        .checked_add(size)
-        .and_then(|end| end.checked_page_align_up())
-        .ok_or(SvsmError::Mem)?;
-    PerCPUPageMappingGuard::create(src.page_align(), src_end, 0)?
-        .guest_slice::<u8>(src.page_offset(), size)?
-        .read_to_vec()
+    let region = checked_guest_copy_region(src, size)?;
+    let mut data = vec_sized(size).map_err(|_| SvsmError::Mem)?;
+    copy_guest_chunks(region, |guest, range| guest.read_to_slice(&mut data[range]))?;
+    Ok(data)
 }
 
 /// Reads an instance of T from a physical address region outside of SVSM use.
@@ -1115,13 +1166,18 @@ pub fn read_bytes_from_guest(src: PhysAddr, size: usize) -> Result<Vec<u8>, Svsm
 /// If the physical address region is not allocated to the guest, it returns
 ///   `Err(SvsmError::InvalidAddress)`.
 pub fn read_from_guest<T: KnownLayout + FromBytes + Sized>(src: PhysAddr) -> Result<T, SvsmError> {
-    let src_end = src
-        .checked_add(size_of::<T>())
-        .and_then(|end| end.checked_page_align_up())
-        .ok_or(SvsmError::Mem)?;
-    PerCPUPageMappingGuard::create(src.page_align(), src_end, 0)?
-        .guest_ptr::<T>(src.page_offset())?
-        .read()
+    let region = checked_guest_copy_region(src, size_of::<T>())?;
+    let mut value = MaybeUninit::<T>::uninit();
+    let bytes = value.as_mut_ptr().cast::<u8>();
+    // SAFETY: The local buffer has space for exactly size_of::<T>() bytes.
+    // Initialize every byte, including padding, before borrowing it as a slice.
+    let data = unsafe {
+        bytes.write_bytes(0, size_of::<T>());
+        slice::from_raw_parts_mut(bytes, size_of::<T>())
+    };
+    copy_guest_chunks(region, |guest, range| guest.read_to_slice(&mut data[range]))?;
+    // SAFETY: The entire buffer was initialized and T accepts every bit pattern.
+    Ok(unsafe { value.assume_init() })
 }
 
 /// Writes a value to a physical address region outside of SVSM use.
@@ -1141,13 +1197,7 @@ pub fn read_from_guest<T: KnownLayout + FromBytes + Sized>(src: PhysAddr) -> Res
 ///   `Err(SvsmError::InvalidAddress)`.
 #[inline]
 pub fn write_to_guest<T: IntoBytes + Immutable>(v: &T, dst: PhysAddr) -> Result<(), SvsmError> {
-    let dst_end = dst
-        .checked_add(size_of::<T>())
-        .and_then(|end| end.checked_page_align_up())
-        .ok_or(SvsmError::Mem)?;
-    PerCPUPageMappingGuard::create(dst.page_align(), dst_end, 0)?
-        .guest_ptr::<T>(dst.page_offset())?
-        .write(v)
+    copy_slice_to_guest(v.as_bytes(), dst)
 }
 
 #[cfg(test)]

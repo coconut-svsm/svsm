@@ -11,7 +11,7 @@ use crate::address::Address;
 use crate::address::PhysAddr;
 use crate::cpu::cpulaunch::{CpuLaunch, initialize_cpu};
 use crate::cpu::idt::load_static_idt;
-use crate::cpu::percpu::{PERCPU_AREAS, PerCpu, PerCpuShared, this_cpu};
+use crate::cpu::percpu::{PERCPU_AREAS, PerCpuShared, cpu_idle_loop};
 use crate::cpu::shadow_stack::{
     MODE_64BIT, S_CET, SCetFlags, initial_shadow_stack, is_cet_ss_enabled,
 };
@@ -23,7 +23,7 @@ use crate::hyperv;
 use crate::mm::pagetable::new_pgtable;
 use crate::mm::{PerCPUPageMappingGuard, phys_to_virt};
 use crate::platform::{SVSM_PLATFORM, SvsmPlatform};
-use crate::task::schedule_init;
+use crate::task::{KernelThreadStartInfo, schedule_init, setup_idle_task};
 use alloc::boxed::Box;
 use bootdefs::kernel_launch::ApStartContext;
 use core::arch::global_asm;
@@ -70,24 +70,13 @@ fn start_cpu(
     ap_start_context_ref: Option<&ApStartContextRef>,
 ) -> Result<(), SvsmError> {
     let start_rip: u64 = start_ap_entry as *const () as usize as u64;
-    let percpu = PerCpu::alloc()?;
-    let pgtable = new_pgtable()?;
-    let (pgtable, context_switch_stack, init_shadow_stack, exception_stacks) =
-        percpu.setup(pgtable)?;
-
-    let stack_slot = context_switch_stack
+    let mut launch = Box::new(CpuLaunch::new_application(percpu_shared, new_pgtable()?)?);
+    let stack_slot = launch
+        .context_switch_stack()
         .checked_sub(size_of::<*mut CpuLaunch>())
         .unwrap();
-    let stack_slot_paddr = pgtable.phys_addr(stack_slot)?;
+    let stack_slot_paddr = launch.pgtable().phys_addr(stack_slot)?;
     let stack_slot_vaddr = phys_to_virt(stack_slot_paddr);
-    let mut launch = Box::new(CpuLaunch::new_application(
-        percpu,
-        percpu_shared,
-        pgtable,
-        context_switch_stack,
-        init_shadow_stack,
-        exception_stacks,
-    ));
     let initial_context = launch.get_initial_context(start_rip);
     platform.prepare_cpu(&mut launch, &initial_context)?;
     let svsm_vmsa = launch.svsm_vmsa_info();
@@ -226,12 +215,15 @@ pub fn set_ap_start_context(
 #[unsafe(no_mangle)]
 extern "C" fn start_ap(launch: *mut CpuLaunch) -> ! {
     fence(Ordering::Acquire);
-    // SAFETY: the BSP created this pointer with Box::into_raw() and transfers
-    // ownership exactly once through the initial AP stack slot.
-    let launch = unsafe { Box::from_raw(launch) };
-    let percpu = launch.percpu();
-
-    initialize_cpu(*launch, &**SVSM_PLATFORM).expect("Failed to initialize AP");
+    // Free the box storage after initialization, before entering the scheduler.
+    {
+        // SAFETY: the BSP created this pointer with Box::into_raw() and transfers
+        // ownership exactly once through the initial AP stack slot.
+        let launch = unsafe { Box::from_raw(launch) };
+        // SAFETY: The AP is running on its launch root before it consumes the
+        // record passed through its initial stack.
+        unsafe { initialize_cpu(*launch, &**SVSM_PLATFORM) }.expect("Failed to initialize AP");
+    }
     load_static_idt();
 
     if is_cet_ss_enabled() {
@@ -239,15 +231,16 @@ extern "C" fn start_ap(launch: *mut CpuLaunch) -> ! {
         enable_shadow_stacks!(ssp_token);
     }
 
-    percpu
-        .setup_idle_task()
+    let cpu = this_cpu_shared();
+    let cpu_index = cpu.cpu_index();
+    setup_idle_task(KernelThreadStartInfo::new(cpu_idle_loop, cpu_index))
         .expect("Failed to allocate idle task for AP");
 
     // Send a life-sign
-    log::info!("CPU {} is online", this_cpu().get_cpu_index());
+    log::info!("CPU {cpu_index} is online");
 
     // Set CPU online so that BSP can proceed
-    this_cpu_shared().set_online();
+    cpu.set_online();
 
     sse_init();
 

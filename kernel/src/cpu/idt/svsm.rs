@@ -7,7 +7,7 @@
 use super::super::control_regs::read_cr2;
 use super::super::extable::{handle_exception_table, handle_exception_table_early};
 use super::super::ipi::handle_ipi_interrupt;
-use super::super::percpu::{current_task, this_cpu};
+use super::super::percpu::current_task;
 use super::super::tss::IST_DF;
 use super::super::vc::handle_vc_exception;
 use super::super::x86::apic_eoi;
@@ -327,15 +327,10 @@ extern "C" fn ex_handler_page_fault(ctxt: &mut X86ExceptionContext, vector: usiz
     let err = ctxt.error_code;
     let vaddr = VirtAddr::from(cr2);
 
-    let resolved = if is_task_fault(vaddr) {
-        current_task()
+    let resolved = is_task_fault(vaddr)
+        && current_task()
             .fault(vaddr, (err & PageFaultError::W.bits() as usize) != 0)
-            .is_ok()
-    } else {
-        this_cpu()
-            .handle_pf(vaddr, (err & PageFaultError::W.bits() as usize) != 0)
-            .is_ok()
-    };
+            .is_ok();
 
     if !resolved {
         if user_mode(ctxt) {

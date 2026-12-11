@@ -5,7 +5,7 @@
 // Author: Joerg Roedel <jroedel@suse.de>
 
 use crate::address::{Address, VirtAddr};
-use crate::cpu::{flush_tlb_global_percpu_range, flush_tlb_global_sync_range};
+use crate::cpu::flush_tlb_global_sync_range;
 use crate::error::SvsmError;
 use crate::locking::RWLock;
 use crate::mm::pagetable::{PTEntryFlags, PageTable, PageTablePart};
@@ -64,10 +64,6 @@ pub struct VMR {
     /// combination of [`PTEntryFlags::GLOBAL`] and [`PTEntryFlags::USER`].
     pt_flags: PTEntryFlags,
 
-    /// Indicates that this [`struct VMR`] is visible only on a single CPU
-    /// and therefore TLB flushes do not require broadcast.
-    per_cpu: bool,
-
     /// PCIDs of page-table roots that may cache translations for this VMR.
     /// `None` for global/shared VMRs. Task VMRs share one set across threads:
     /// each thread has its own root/PCID, so unmaps must shoot down every
@@ -100,15 +96,8 @@ impl VMR {
             tree: RWLock::new(RBTree::new(VMMAdapter::new())),
             pgtbl_parts: RWLock::new(Vec::new()),
             pt_flags: flags,
-            per_cpu: false,
             pcid_set: None,
         })
-    }
-
-    /// Marks a [`struct VMR`] as being associated with only a single CPU
-    /// so that TLB flushes do not require broadcast.
-    pub fn set_per_cpu(&mut self, per_cpu: bool) {
-        self.per_cpu = per_cpu;
     }
 
     /// Associates this VMR with a shared PCID set for its owning address space.
@@ -462,9 +451,7 @@ impl VMR {
         let region = MemoryRegion::from_addresses(range.0, range.1);
         let pgsize = node.get_mapping().page_size();
 
-        if self.per_cpu {
-            flush_tlb_global_percpu_range(region, pgsize);
-        } else if let Some(ref pcid_set) = self.pcid_set {
+        if let Some(ref pcid_set) = self.pcid_set {
             // The page-table update above must complete before this
             // shootdown. The synchronous flush must complete before the
             // unmapped page can be freed or reassigned.
