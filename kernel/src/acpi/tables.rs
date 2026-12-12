@@ -262,24 +262,24 @@ pub fn load_acpi_cpu_info(apic_table: &ACPITable<'_>) -> Result<Vec<ACPICPUInfo>
             .ok_or(SvsmError::Acpi)?;
         let entry_len = usize::from(entry_ptr.entry_len);
 
-        match entry_ptr.entry_type {
+        let cpu = match entry_ptr.entry_type {
             0 if entry_len == mem::size_of::<RawMADTEntryLocalApic>() => {
                 let lapic_ptr = apic_table
                     .content_ptr::<RawMADTEntryLocalApic>(offset)
                     .ok_or(SvsmError::Acpi)?;
-                cpus.push(ACPICPUInfo {
-                    apic_id: lapic_ptr.apic_id as u32,
+                Some(ACPICPUInfo {
+                    apic_id: u32::from(lapic_ptr.apic_id),
                     enabled: (lapic_ptr.flags & 1) == 1,
-                });
+                })
             }
             9 if entry_len == mem::size_of::<RawMADTEntryLocalX2Apic>() => {
                 let x2apic_ptr = apic_table
                     .content_ptr::<RawMADTEntryLocalX2Apic>(offset)
                     .ok_or(SvsmError::Acpi)?;
-                cpus.push(ACPICPUInfo {
+                Some(ACPICPUInfo {
                     apic_id: x2apic_ptr.apic_id,
                     enabled: (x2apic_ptr.flags & 1) == 1,
-                });
+                })
             }
             madt_type if entry_len == 0 => {
                 log::warn!("Found zero-length MADT entry with type {madt_type}, stopping");
@@ -287,11 +287,89 @@ pub fn load_acpi_cpu_info(apic_table: &ACPITable<'_>) -> Result<Vec<ACPICPUInfo>
             }
             madt_type => {
                 log::info!("Ignoring MADT entry with type {madt_type}");
+                None
             }
+        };
+        if let Some(cpu) = cpu {
+            if cpu.enabled && cpus.iter().any(|c| c.enabled && c.apic_id == cpu.apic_id) {
+                log::error!(
+                    "ACPI: malformed MADT contains duplicate enabled entry for APIC ID {}",
+                    cpu.apic_id
+                );
+                return Err(SvsmError::Acpi);
+            }
+            cpus.push(cpu);
         }
 
         offset = offset.checked_add(entry_len).ok_or(SvsmError::Acpi)?;
     }
 
     Ok(cpus)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    enum MadtEntry {
+        LocalApic(u8, u32),
+        LocalX2Apic(u32, u32),
+    }
+
+    fn build_madt(entries: &[MadtEntry]) -> Vec<u8> {
+        let mut bytes = vec![0u8; mem::size_of::<RawACPITableHeader>() + MADT_HEADER_SIZE];
+        bytes[..4].copy_from_slice(b"APIC");
+
+        for (index, entry) in entries.iter().enumerate() {
+            match *entry {
+                MadtEntry::LocalApic(apic_id, flags) => {
+                    let mut raw = [0u8; 8];
+                    raw[0] = 0;
+                    raw[1] = 8;
+                    raw[2] = index as u8;
+                    raw[3] = apic_id;
+                    raw[4..8].copy_from_slice(&flags.to_le_bytes());
+                    bytes.extend_from_slice(&raw);
+                }
+                MadtEntry::LocalX2Apic(apic_id, flags) => {
+                    let mut raw = [0u8; 16];
+                    raw[0] = 9;
+                    raw[1] = 16;
+                    raw[4..8].copy_from_slice(&apic_id.to_le_bytes());
+                    raw[8..12].copy_from_slice(&flags.to_le_bytes());
+                    raw[12..16].copy_from_slice(&(index as u32).to_le_bytes());
+                    bytes.extend_from_slice(&raw);
+                }
+            }
+        }
+
+        let table_len = bytes.len() as u32;
+        bytes[4..8].copy_from_slice(&table_len.to_le_bytes());
+        bytes[9] = 0u8.wrapping_sub(bytes.iter().copied().fold(0u8, u8::wrapping_add));
+        bytes
+    }
+
+    #[test]
+    fn duplicate_enabled_apic_ids_are_rejected() {
+        let lapic_dup = build_madt(&[MadtEntry::LocalApic(7, 1), MadtEntry::LocalApic(7, 1)]);
+        let table = ACPITable::new(&lapic_dup).unwrap();
+        assert!(matches!(load_acpi_cpu_info(&table), Err(SvsmError::Acpi)));
+
+        let cross_dup = build_madt(&[MadtEntry::LocalApic(7, 1), MadtEntry::LocalX2Apic(7, 1)]);
+        let table = ACPITable::new(&cross_dup).unwrap();
+        assert!(matches!(load_acpi_cpu_info(&table), Err(SvsmError::Acpi)));
+    }
+
+    #[test]
+    fn duplicate_disabled_apic_ids_are_allowed() {
+        let bytes = build_madt(&[
+            MadtEntry::LocalApic(0, 1),
+            MadtEntry::LocalApic(0xff, 0),
+            MadtEntry::LocalApic(0xff, 0),
+        ]);
+        let table = ACPITable::new(&bytes).unwrap();
+        let cpus = load_acpi_cpu_info(&table).unwrap();
+        assert_eq!(cpus.len(), 3);
+    }
 }
