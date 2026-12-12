@@ -9,7 +9,21 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 
+fn apply_patches() {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    if !Command::new("bash")
+        .arg(manifest_dir.join("patches/apply.sh"))
+        .status()
+        .unwrap_or_else(|e| panic!("failed to run patch script: {e}"))
+        .success()
+    {
+        panic!("patch script failed");
+    }
+}
+
 fn main() {
+    apply_patches();
+
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     // Build libtcgtpm.
