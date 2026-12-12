@@ -116,7 +116,10 @@ impl HVDoorbell {
                 .vector
                 .compare_exchange_weak(vector, 0, Ordering::Relaxed, Ordering::Relaxed)
             {
-                Ok(_) => common_isr_handler(vector as usize),
+                Ok(_) => {
+                    common_isr_handler(vector as usize);
+                    vector = self.vector.load(Ordering::Relaxed);
+                }
                 Err(new) => vector = new,
             }
         }
