@@ -4,7 +4,7 @@
 //
 // Author: Jon Lange <jlange@microsoft.com>
 
-use super::error::TdVmcallError::Retry;
+use super::error::TdVmcallError::{OperandInvalid, Retry};
 use super::error::{TdxError, TdxSuccess, tdvmcall_result, tdx_recoverable_error, tdx_result};
 use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::cpu::X86GeneralRegs;
@@ -12,7 +12,7 @@ use crate::error::SvsmError;
 use crate::mm::pagetable::PageFrame;
 use crate::mm::{PerCPUPageMappingGuard, virt_to_frame};
 use crate::types::{PAGE_SHIFT, PAGE_SIZE, PAGE_SIZE_2M, PageSize};
-use crate::utils::MemoryRegion;
+use crate::utils::{MemoryRegion, is_aligned};
 
 use bitfield_struct::bitfield;
 use bitflags::bitflags;
@@ -308,8 +308,10 @@ pub fn tdcall_vm_read(field: u64) -> u64 {
 }
 
 pub fn tdvmcall_map_gpa(mut gpa: u64, size: u64) -> Result<(), TdxError> {
+    const MAX_RETRIES: u32 = 3;
     let pass_regs = TdxRegs::R10 | TdxRegs::R11 | TdxRegs::R12 | TdxRegs::R13;
-    let end = gpa + size;
+    let end = gpa.checked_add(size).ok_or(TdxError::OperandInvalid)?;
+    let mut retries = 0;
     loop {
         let mut ret: u64;
         let mut vmcall_ret: u64;
@@ -326,20 +328,32 @@ pub fn tdvmcall_map_gpa(mut gpa: u64, size: u64) -> Result<(), TdxError> {
                  lateout("rax") ret,
                  lateout("r10") vmcall_ret,
                  lateout("r11") retry_gpa,
+                 lateout("r12") _,
+                 lateout("r13") _,
                  options(att_syntax));
         }
 
         debug_assert!(tdx_result(ret).is_ok());
         let err = tdvmcall_result(vmcall_ret);
-
-        // If a retry was requested, then reissue the call as requested by the
-        // host.  No validation is performed on this value because it is
-        // being passed to an untrusted host.
         if err != Err(TdxError::Vmcall(Retry)) {
             return err;
         }
 
-        gpa = retry_gpa;
+        // Validate the host-supplied retry GPA so `end - gpa` cannot underflow
+        // and retries make bounded page-aligned progress within [gpa, end).
+        if !(gpa..end).contains(&retry_gpa) || !is_aligned(retry_gpa, PAGE_SIZE as u64) {
+            return Err(TdxError::Vmcall(OperandInvalid));
+        }
+
+        if retry_gpa == gpa {
+            if retries >= MAX_RETRIES {
+                return err;
+            }
+            retries += 1;
+        } else {
+            gpa = retry_gpa;
+            retries = 0;
+        }
     }
 }
 
