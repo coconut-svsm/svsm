@@ -19,6 +19,7 @@ pub use schedule::{
 };
 pub(crate) use schedule::{init_context_switch_stack, init_current_stack};
 
+pub use task_mm::TaskVm;
 pub use tasks::{
     INITIAL_TASK_ID, KernelThreadStartInfo, TASK_FLAG_SHARE_PT, Task, TaskContext, TaskError,
     TaskExitStatus, TaskListAdapter, TaskPointer, TaskRunListAdapter, TaskState, is_task_fault,
