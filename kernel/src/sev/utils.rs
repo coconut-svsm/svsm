@@ -299,6 +299,29 @@ pub unsafe fn rmp_grant_guest_access(vaddr: VirtAddr, size: PageSize) -> Result<
     unsafe { rmp_adjust(vaddr, RMPFlags::GUEST_VMPL | RMPFlags::RWX, size) }
 }
 
+/// Grants the guest VMPL access to the page of the given `size` at `vaddr`,
+/// using huge pages if possible.
+///
+/// # Safety
+///
+/// The caller is required to ensure that exposing this address to the guest
+/// will not affect memory safety.
+pub unsafe fn rmp_grant_guest_access_page(
+    vaddr: VirtAddr,
+    size: PageSize,
+) -> Result<(), SvsmError> {
+    // SAFETY: the caller promises that this operation is safe.
+    match unsafe { rmp_grant_guest_access(vaddr, size) } {
+        Err(SvsmError::SevSnp(SevSnpError::FAIL_SIZEMISMATCH(_))) if size == PageSize::Huge => {
+            MemoryRegion::new(vaddr, PAGE_SIZE_2M)
+                .iter_pages(PageSize::Regular)
+                // SAFETY: the caller promises that this operation is safe.
+                .try_for_each(|addr| unsafe { rmp_grant_guest_access(addr, PageSize::Regular) })
+        }
+        result => result,
+    }
+}
+
 /// # Safety
 /// The caller is required to ensure that this operation is only attempted on
 /// a page that can safely be used as a guest VMSA.
