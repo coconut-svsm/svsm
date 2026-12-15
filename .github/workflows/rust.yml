@@ -117,6 +117,24 @@ jobs:
       - name: Run tests
         run: make test
 
+      - name: Install nightly for the QEMU test image
+        run: rustup toolchain install nightly -t x86_64-unknown-none --profile minimal --force
+
+      - name: Build QEMU test image
+        run: make bin/coconut-test-qemu.igvm
+
+      - name: Upload QEMU test image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: qemu-test-igvm
+          path: bin/coconut-test-qemu.igvm
+          retention-days: 1
+          if-no-files-found: error
+
+  qemu:
+    needs: build-test-debug
+    uses: ./.github/workflows/qemu.yml
+
   build-test-release:
     name: Build & test (release)
     runs-on: ubuntu-latest
