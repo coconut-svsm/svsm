@@ -41,11 +41,7 @@ pub(crate) fn map_global_phys(
     region: MemoryRegion<PhysAddr>,
     writable: bool,
 ) -> Result<VMRMapping<&'static VMR>, SvsmError> {
-    if region.is_empty() || !region.start().is_page_aligned() || !region.end().is_page_aligned() {
-        return Err(SvsmError::InvalidAddress);
-    }
-
-    let mapping = VMPhysMem::new_mapping(region.start(), region.len(), writable);
+    let mapping = VMPhysMem::new_mapping(region.start(), region.len(), writable)?;
     VMRMapping::new(GLOBAL_VMR.try_get_inner()?, mapping)
 }
 

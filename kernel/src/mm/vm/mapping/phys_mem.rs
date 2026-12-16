@@ -5,6 +5,7 @@
 // Author: Joerg Roedel <jroedel@suse.de>
 
 use crate::address::{Address, PhysAddr};
+use crate::error::SvsmError;
 use crate::mm::pagetable::PTEntryFlags;
 
 use super::{Mapping, VirtualMapping};
@@ -13,7 +14,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 
 /// Map physically contiguous memory
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct VMPhysMem {
     /// Physical base address to map
     base: PhysAddr,
@@ -24,38 +25,25 @@ pub struct VMPhysMem {
 }
 
 impl VMPhysMem {
-    /// Initialize new instance of [`VMPhysMem`]
+    /// Create a mapping for a nonempty, page-aligned physical range.
     ///
-    /// # Arguments
-    ///
-    /// * `base` - Physical base address to map
-    /// * `size` - Number of bytes to map
-    /// * `writable` - Whether mapping is writable
-    ///
-    /// # Returns
-    ///
-    /// New instance of [`VMPhysMem`]
-    pub fn new(base: PhysAddr, size: usize, writable: bool) -> Self {
-        VMPhysMem {
+    /// # Errors
+    /// Returns [`SvsmError::InvalidAddress`] if the range is empty, misaligned,
+    /// or its end overflows.
+    pub fn new_mapping(base: PhysAddr, size: usize, writable: bool) -> Result<Mapping, SvsmError> {
+        if size == 0
+            || !base.is_page_aligned()
+            || base
+                .checked_add(size)
+                .is_none_or(|end| !end.is_page_aligned())
+        {
+            return Err(SvsmError::InvalidAddress);
+        }
+        Ok(Arc::new(Self {
             base,
             size,
             writable,
-        }
-    }
-
-    /// Initialize new [`Mapping`] with [`VMPhysMem`]
-    ///
-    /// # Arguments
-    ///
-    /// * `base` - Physical base address to map
-    /// * `size` - Number of bytes to map
-    /// * `writable` - Whether mapping is writable
-    ///
-    /// # Returns
-    ///
-    /// New [`Mapping`] containing [`VMPhysMem`]
-    pub fn new_mapping(base: PhysAddr, size: usize, writable: bool) -> Mapping {
-        Arc::new(Self::new(base, size, writable))
+        }))
     }
 }
 
@@ -80,5 +68,27 @@ impl VirtualMapping for VMPhysMem {
             } else {
                 PTEntryFlags::empty()
             }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PAGE_SIZE;
+
+    #[test]
+    fn new_mapping_rejects_invalid_ranges() {
+        let last_page = PhysAddr::from(usize::MAX).page_align();
+        for (base, size) in [
+            (PhysAddr::from(0usize), 0),
+            (PhysAddr::from(1usize), PAGE_SIZE),
+            (PhysAddr::from(0usize), PAGE_SIZE - 1),
+            (last_page, PAGE_SIZE),
+        ] {
+            assert!(matches!(
+                VMPhysMem::new_mapping(base, size, false),
+                Err(SvsmError::InvalidAddress)
+            ));
+        }
     }
 }
