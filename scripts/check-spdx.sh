@@ -55,6 +55,10 @@ for file in $files; do
 	[ -f "$file" ] || continue
 
 	case "$file" in
+		# Derived from the TCG TPM reference implementation: keep the
+		# diff against upstream minimal, so no SPDX header is added.
+		libtcgtpm/deps/TpmConfiguration/*)
+			;;
 		*.c|*.h|*.rs|*.sh|*.py|*.lds|*.S)
 			header=$(head -n 5 "$file")
 			if ! grep -q "SPDX-License-Identifier" <<< "$header"; then
