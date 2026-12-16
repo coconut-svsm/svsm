@@ -23,40 +23,12 @@ use crate::cpu::cpuset::MAX_CPUS;
 use crate::cpu::msr::{MSR_GS_BASE, read_msr, write_msr};
 use crate::error::SvsmError;
 #[cfg(target_os = "none")]
-use crate::mm::TryPtr;
-#[cfg(target_os = "none")]
 use crate::mm::vm::{Mapping, VMFileMappingFlags, VMalloc};
 use crate::mm::{
-    SIZE_1K, SIZE_1M, STACK_TOTAL_SIZE, SVSM_PERCPU_BASE, SVSM_PERCPU_TEMP_BASE_2M,
-    SVSM_XSAVE_AREA_BASE,
+    PERCPU_CAA_OFFSET, PERCPU_SECTION_BASE, PERCPU_SECTION_STRIDE, PERCPU_VMSA_OFFSET,
 };
-use crate::types::PAGE_SIZE;
-
-const PERCPU_SECTION_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(64 * SIZE_1M);
-const PERCPU_SECTION_STRIDE: usize = 64 * SIZE_1K;
-// Keep this limit in sync with svsm.lds.
-const PERCPU_TEMPLATE_LIMIT: usize = 32 * SIZE_1K;
-
-// The VMSA and CAA sit at the top of each slot, with an unmapped page
-// above, between, and below the mappings.
-const PERCPU_VMSA_OFFSET: usize = PERCPU_SECTION_STRIDE - 2 * PAGE_SIZE;
-const PERCPU_CAA_OFFSET: usize = PERCPU_SECTION_STRIDE - 4 * PAGE_SIZE;
-
-const _: () = {
-    assert!(PERCPU_SECTION_BASE.as_usize() % PERCPU_SECTION_STRIDE == 0);
-    assert!(PERCPU_TEMPLATE_LIMIT % PAGE_SIZE == 0);
-    assert!(PERCPU_TEMPLATE_LIMIT + PAGE_SIZE <= PERCPU_CAA_OFFSET);
-    assert!(
-        SVSM_XSAVE_AREA_BASE.const_add(STACK_TOTAL_SIZE).as_usize()
-            <= PERCPU_SECTION_BASE.as_usize()
-    );
-    assert!(
-        PERCPU_SECTION_BASE
-            .const_add(MAX_CPUS * PERCPU_SECTION_STRIDE)
-            .as_usize()
-            <= SVSM_PERCPU_TEMP_BASE_2M.as_usize()
-    );
-};
+#[cfg(target_os = "none")]
+use crate::mm::{PERCPU_TEMPLATE_LIMIT, TryPtr};
 
 #[cfg(target_os = "none")]
 unsafe extern "C" {
