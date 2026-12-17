@@ -154,7 +154,7 @@
 //***********************************************
 // Defines controlling ACT
 //***********************************************
-#define ACT_SUPPORT                         YES
+#define ACT_SUPPORT                         NO
 #define RH_ACT_0                                (YES * ACT_SUPPORT)
 #define RH_ACT_1                                ( NO * ACT_SUPPORT)
 #define RH_ACT_2                                ( NO * ACT_SUPPORT)
@@ -209,8 +209,8 @@
 //***********************************************
 // Defines controlling Firmware- and SVN-limited objects
 //***********************************************
-#define FW_LIMITED_SUPPORT                    YES
-#define SVN_LIMITED_SUPPORT                   YES
+#define FW_LIMITED_SUPPORT                    NO
+#define SVN_LIMITED_SUPPORT                   NO
 
 //***********************************************
 // Defines controlling External NV
@@ -220,13 +220,13 @@
 // "external NV" that is stored in the same place as "internal NV."
 // NOTE: enabling this doesn't necessarily mean that the expanded
 // (external-NV-specific) attributes are supported.
-#define EXTERNAL_NV                           YES
+#define EXTERNAL_NV                           NO
 
 //***********************************************
 // Defines controlling secure channel functionality
 //***********************************************
 // This flag enables support for PolicyTransportSPDM.
 // See CC_PolicyTransportSPDM.
-#define SEC_CHANNEL_SUPPORT                   YES
+#define SEC_CHANNEL_SUPPORT                   NO
 
 #endif // _TPM_PROFILE_COMMON_H_

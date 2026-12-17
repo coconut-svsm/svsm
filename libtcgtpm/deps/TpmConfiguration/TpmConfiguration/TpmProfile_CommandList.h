@@ -112,9 +112,9 @@
 #define CC_PCR_Extend                 CC_YES
 #define CC_PCR_Read                   CC_YES
 #define CC_PCR_Reset                  CC_YES
-#define CC_PCR_SetAuthPolicy          CC_YES
-#define CC_PCR_SetAuthValue           CC_YES
-#define CC_PP_Commands                CC_YES
+#define CC_PCR_SetAuthPolicy          CC_NO
+#define CC_PCR_SetAuthValue           CC_NO
+#define CC_PP_Commands                CC_NO
 #define CC_PolicyAuthValue            CC_YES
 #define CC_PolicyAuthorize            CC_YES
 #define CC_PolicyAuthorizeNV          CC_YES
@@ -132,13 +132,13 @@
 #define CC_PolicyPCR                  CC_YES
 #define CC_PolicyPassword             CC_YES
 #define CC_PolicyParameters           CC_YES
-#define CC_PolicyPhysicalPresence     CC_YES
+#define CC_PolicyPhysicalPresence     CC_NO
 #define CC_PolicyRestart              CC_YES
 #define CC_PolicySecret               CC_YES
 #define CC_PolicySigned               CC_YES
 #define CC_PolicyTemplate             CC_YES
 #define CC_PolicyTicket               CC_YES
-#define CC_Policy_AC_SendSelect       CC_YES
+#define CC_Policy_AC_SendSelect       CC_NO
 #define CC_Quote                      CC_YES
 #define CC_RSA_Decrypt                (CC_YES && ALG_RSA)
 #define CC_RSA_Encrypt                (CC_YES && ALG_RSA)
@@ -148,7 +148,7 @@
 #define CC_SelfTest                   CC_YES
 #define CC_SequenceComplete           CC_YES
 #define CC_SequenceUpdate             CC_YES
-#define CC_SetAlgorithmSet            CC_YES
+#define CC_SetAlgorithmSet            CC_NO
 #define CC_SetCommandCodeAuditStatus  CC_YES
 #define CC_SetPrimaryPolicy           CC_YES
 #define CC_Shutdown                   CC_YES
@@ -164,7 +164,7 @@
 #define CC_NV_ReadPublic2             CC_YES
 #define CC_SetCapability              CC_NO
 #define CC_ReadOnlyControl            CC_YES
-#define CC_PolicyTransportSPDM        CC_YES
+#define CC_PolicyTransportSPDM        CC_NO
 
 // clang-format on
 
