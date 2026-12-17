@@ -42,7 +42,7 @@
 
 #define     SM4_128                     (NO  * ALG_SM4)
 
-#define ALG_CAMELLIA                ALG_YES
+#define ALG_CAMELLIA                ALG_NO
 
 #define     CAMELLIA_128                (YES * ALG_CAMELLIA)
 #define     CAMELLIA_192                (NO  * ALG_CAMELLIA)
@@ -63,7 +63,7 @@
 // Defines for RSA Asymmetric Algorithms
 //***********************************************
 #define ALG_RSA                     ALG_YES
-#define     RSA_1024                        (YES * ALG_RSA)
+#define     RSA_1024                        (NO  * ALG_RSA)
 #define     RSA_2048                        (YES * ALG_RSA)
 #define     RSA_3072                        (YES * ALG_RSA)
 #define     RSA_4096                        (YES * ALG_RSA)
@@ -85,22 +85,22 @@
 #define ALG_ECC                     ALG_YES
 #define     ALG_ECDH                        (YES * ALG_ECC)
 #define     ALG_ECDSA                       (YES * ALG_ECC)
-#define     ALG_ECDAA                       (YES * ALG_ECC)
-#define     ALG_SM2                         (YES * ALG_ECC)
-#define     ALG_ECSCHNORR                   (YES * ALG_ECC)
-#define     ALG_ECMQV                       (YES * ALG_ECC)
+#define     ALG_ECDAA                       (NO  * ALG_ECC)
+#define     ALG_SM2                         (NO  * ALG_ECC)
+#define     ALG_ECSCHNORR                   (NO  * ALG_ECC)
+#define     ALG_ECMQV                       (NO  * ALG_ECC)
 #define     ALG_KDF1_SP800_56A              (YES * ALG_ECC)
 #define     ALG_EDDSA                       (NO  * ALG_ECC)
 #define     ALG_EDDSA_PH                    (NO  * ALG_ECC)
 
-#define     ECC_NIST_P192                   (YES * ALG_ECC)
-#define     ECC_NIST_P224                   (YES * ALG_ECC)
+#define     ECC_NIST_P192                   (NO  * ALG_ECC)
+#define     ECC_NIST_P224                   (NO  * ALG_ECC)
 #define     ECC_NIST_P256                   (YES * ALG_ECC)
 #define     ECC_NIST_P384                   (YES * ALG_ECC)
 #define     ECC_NIST_P521                   (YES * ALG_ECC)
-#define     ECC_BN_P256                     (YES * ALG_ECC)
-#define     ECC_BN_P638                     (YES * ALG_ECC)
-#define     ECC_SM2_P256                    (YES * ALG_ECC)
+#define     ECC_BN_P256                     (NO  * ALG_ECC)
+#define     ECC_BN_P638                     (NO  * ALG_ECC)
+#define     ECC_SM2_P256                    (NO  * ALG_ECC)
 
 #define     ECC_BP_P256_R1                  (NO * ALG_ECC)
 #define     ECC_BP_P384_R1                  (NO * ALG_ECC)
@@ -116,7 +116,7 @@
 #define ALG_SHA256                          ALG_YES
 #define ALG_SHA256_192                      ALG_NO
 #define ALG_SHA384                          ALG_YES
-#define ALG_SHA512                          ALG_NO
+#define ALG_SHA512                          ALG_YES
 
 #define ALG_SHA3_256                        ALG_NO
 #define ALG_SHA3_384                        ALG_NO
@@ -143,7 +143,7 @@
 //***********************************************
 // Defines for KDFs
 //***********************************************
-#define ALG_KDF2                            ALG_YES
+#define ALG_KDF2                            ALG_NO
 #define ALG_KDF1_SP800_108                  ALG_YES
 
 //***********************************************
