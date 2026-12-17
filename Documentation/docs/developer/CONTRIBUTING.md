@@ -14,6 +14,32 @@ commits, as well as documenting any design decisions relevant to the changes.
 Treat the description as any other commit message, as it may be used in the
 merge commit for your PR.
 
+### Scope of a Pull Request
+
+Each PR should address a single topic. Unrelated changes, such as fixes for
+independent bugs, should be submitted as separate PRs. This makes review easier
+and allows each change to be merged on its own. Grouping unrelated changes in
+the same PR should be the exception, for example:
+
+- trivial changes (typos, comment fixes, small cleanups) where separate PRs
+  would only add noise;
+- the same mechanical change applied across the code-base (e.g. fixing new
+  `clippy` warnings after a toolchain update);
+- changes that would otherwise conflict with each other;
+- fixes required for the PR to pass CI (e.g. a broken build).
+
+Whenever unrelated changes are grouped in the same PR, for these or any other
+reasons, the reason should always be explained in the PR description.
+
+A PR may also include changes submitted in another PR that is not merged yet,
+if it depends on them. In this case, the PR must be marked as draft, to avoid
+merging by mistake changes that are still under review in the other PR, and
+the dependency should be clearly stated in the PR description. Once the other
+PR is merged, the dependent PR should be rebased as soon as possible and,
+unless there are other reasons to keep it as draft, marked as ready for review.
+This is a workaround for GitHub not providing a way to define dependencies
+between PRs, until such a feature becomes available.
+
 ## Commit Format
 
 Each commit description must start with a subject line that contains the
