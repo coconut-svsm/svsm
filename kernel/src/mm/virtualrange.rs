@@ -5,21 +5,9 @@
 // Author: Roy Hopkins <rhopkins@suse.de>
 
 use crate::address::VirtAddr;
-use crate::cpu::percpu::this_cpu;
 use crate::error::SvsmError;
-use crate::locking::RWLock;
-use crate::types::{PAGE_SHIFT, PAGE_SHIFT_2M, PAGE_SIZE, PAGE_SIZE_2M};
-use crate::utils::MemoryRegion;
+use crate::types::PAGE_SHIFT;
 use crate::utils::bitmap_allocator::{BitmapAllocator, BitmapAllocator1024};
-use core::fmt::Debug;
-
-use super::{
-    SVSM_PERCPU_TEMP_BASE_2M, SVSM_PERCPU_TEMP_BASE_4K, SVSM_PERCPU_TEMP_END_2M,
-    SVSM_PERCPU_TEMP_END_4K, SVSM_PERCPU_TEMP_SIZE_2M, SVSM_PERCPU_TEMP_SIZE_4K,
-};
-
-pub const VIRT_ALIGN_4K: usize = PAGE_SHIFT - 12;
-pub const VIRT_ALIGN_2M: usize = PAGE_SHIFT_2M - 12;
 
 #[derive(Debug, Default)]
 pub struct VirtualRange {
@@ -27,33 +15,6 @@ pub struct VirtualRange {
     page_count: usize,
     page_shift: usize,
     bits: BitmapAllocator1024,
-}
-
-percpu! {
-    static VRANGE_4K: RWLock<VirtualRange> = RWLock::new(VirtualRange::new());
-    static VRANGE_2M: RWLock<VirtualRange> = RWLock::new(VirtualRange::new());
-}
-
-pub(crate) fn init_vrange_4k() {
-    const PAGE_COUNT: usize = SVSM_PERCPU_TEMP_SIZE_4K / PAGE_SIZE;
-    const { assert!(PAGE_COUNT < VirtualRange::CAPACITY) };
-
-    VRANGE_4K.with(|vrange| {
-        vrange
-            .write_noblock()
-            .init(SVSM_PERCPU_TEMP_BASE_4K, PAGE_COUNT, PAGE_SHIFT);
-    });
-}
-
-pub(crate) fn init_vrange_2m() {
-    const PAGE_COUNT: usize = SVSM_PERCPU_TEMP_SIZE_2M / PAGE_SIZE_2M;
-    const { assert!(PAGE_COUNT < VirtualRange::CAPACITY) };
-
-    VRANGE_2M.with(|vrange| {
-        vrange
-            .write_noblock()
-            .init(SVSM_PERCPU_TEMP_BASE_2M, PAGE_COUNT, PAGE_SHIFT_2M);
-    });
 }
 
 impl VirtualRange {
@@ -91,84 +52,6 @@ impl VirtualRange {
 
     pub fn used_pages(&self) -> usize {
         self.bits.used()
-    }
-}
-
-pub fn virt_log_usage() {
-    let page_count4k = (SVSM_PERCPU_TEMP_END_4K - SVSM_PERCPU_TEMP_BASE_4K) / PAGE_SIZE;
-    let page_count2m = (SVSM_PERCPU_TEMP_END_2M - SVSM_PERCPU_TEMP_BASE_2M) / PAGE_SIZE_2M;
-    let unused_cap_4k = BitmapAllocator1024::CAPACITY - page_count4k;
-    let unused_cap_2m = BitmapAllocator1024::CAPACITY - page_count2m;
-
-    log::info!(
-        "[CPU {}] Virtual memory pages used: {} * 4K, {} * 2M",
-        this_cpu().get_cpu_index(),
-        VRANGE_4K.with(|vrange| vrange.read_noblock().used_pages()) - unused_cap_4k,
-        VRANGE_2M.with(|vrange| vrange.read_noblock().used_pages()) - unused_cap_2m
-    );
-}
-
-#[derive(Debug)]
-pub struct VRangeAlloc {
-    region: MemoryRegion<VirtAddr>,
-    huge: bool,
-}
-
-impl VRangeAlloc {
-    /// Returns a virtual memory region in the 4K virtual range.
-    pub fn new_4k(size: usize, align: usize) -> Result<Self, SvsmError> {
-        // Each bit in our bitmap represents a 4K page
-        if (size & (PAGE_SIZE - 1)) != 0 {
-            return Err(SvsmError::Mem);
-        }
-        let page_count = size >> PAGE_SHIFT;
-        let addr = VRANGE_4K.with(|vrange| vrange.write_noblock().alloc(page_count, align))?;
-        let region = MemoryRegion::new(addr, size);
-        Ok(Self {
-            region,
-            huge: false,
-        })
-    }
-
-    /// Returns a virtual memory region in the 2M virtual range.
-    pub fn new_2m(size: usize, align: usize) -> Result<Self, SvsmError> {
-        // Each bit in our bitmap represents a 2M page
-        if (size & (PAGE_SIZE_2M - 1)) != 0 {
-            return Err(SvsmError::Mem);
-        }
-        let page_count = size >> PAGE_SHIFT_2M;
-        let addr = VRANGE_2M.with(|vrange| vrange.write_noblock().alloc(page_count, align))?;
-        let region = MemoryRegion::new(addr, size);
-        Ok(Self { region, huge: true })
-    }
-
-    /// Returns the virtual memory region that this allocation spans.
-    pub const fn region(&self) -> MemoryRegion<VirtAddr> {
-        self.region
-    }
-
-    /// Returns true if the allocation was made from the huge (2M) virtual range.
-    pub const fn huge(&self) -> bool {
-        self.huge
-    }
-}
-
-impl Drop for VRangeAlloc {
-    fn drop(&mut self) {
-        let region = self.region();
-        if self.huge {
-            VRANGE_2M.with(|vrange| {
-                vrange
-                    .write_noblock()
-                    .free(region.start(), region.len() >> PAGE_SHIFT_2M);
-            });
-        } else {
-            VRANGE_4K.with(|vrange| {
-                vrange
-                    .write_noblock()
-                    .free(region.start(), region.len() >> PAGE_SHIFT);
-            });
-        }
     }
 }
 

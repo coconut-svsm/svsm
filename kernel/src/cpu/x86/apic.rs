@@ -206,7 +206,7 @@ impl X86Apic {
 ///
 /// # Panics
 ///
-/// This method can only be called once per `PerCpu` object, panics on the
+/// This method can only be called once per CPU and panics on the
 /// second call.
 pub fn apic_initialize(accessor: &'static dyn ApicAccess) {
     X86_APIC.with(|apic| apic.set_accessor(accessor));

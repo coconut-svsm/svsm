@@ -5,7 +5,8 @@
 // Author: Jon Lange (jlange@microsoft.com)
 
 use crate::cpu::idt::common::INT_INJ_VECTOR;
-use crate::cpu::percpu::{PERCPU_AREAS, PerCpu, PerCpuShared, this_cpu};
+use crate::cpu::percpu::{PERCPU_AREAS, PerCpuShared, guest_vmsa_ref};
+use crate::cpu::smp::this_cpu_shared;
 use crate::cpu::x86::apic_post_irq;
 use crate::error::ApicError;
 use crate::error::ApicError::{Emulation, InvalidRegister};
@@ -49,21 +50,23 @@ pub trait ApicCpuState {
         F: FnOnce(&HVDoorbell) -> R;
 }
 
-impl ApicCpuState for PerCpu {
+struct LocalApicCpuState;
+
+impl ApicCpuState for LocalApicCpuState {
     fn apic_id(&self) -> u32 {
-        self.get_apic_id()
+        this_cpu_shared().apic_id()
     }
 
     fn ipi_pending(&self) -> bool {
-        self.shared().ipi_pending()
+        this_cpu_shared().ipi_pending()
     }
 
     fn ipi_irr_vector(&self, index: usize) -> u32 {
-        self.shared().ipi_irr_vector(index)
+        this_cpu_shared().ipi_irr_vector(index)
     }
 
     fn nmi_pending(&self) -> bool {
-        self.shared().nmi_pending()
+        this_cpu_shared().nmi_pending()
     }
 
     fn with_hv_doorbell<F, R>(&self, f: F) -> R
@@ -126,18 +129,17 @@ pub fn init_apic_emulation() -> Result<bool, SvsmError> {
 /// Disable APIC emulation on the current CPU if it is enabled.
 pub fn disable_apic_emulation() {
     let _ = with_guest_apic_mut(|apic| {
-        let cpu = this_cpu();
-        let mut vmsa_ref = cpu.guest_vmsa_ref();
+        let mut vmsa_ref = guest_vmsa_ref();
         let caa = vmsa_ref.caa();
         let vmsa = vmsa_ref.vmsa();
-        apic.disable_apic_emulation(cpu, vmsa, caa);
+        apic.disable_apic_emulation(&LocalApicCpuState, vmsa, caa);
     });
 }
 
 /// Clear pending APIC interrupt state on the current CPU.
 pub fn clear_pending_interrupts() {
     let _ = with_guest_apic_mut(|apic| {
-        let mut vmsa_ref = this_cpu().guest_vmsa_ref();
+        let mut vmsa_ref = guest_vmsa_ref();
         let caa = vmsa_ref.caa();
         let vmsa = vmsa_ref.vmsa();
         apic.check_delivered_interrupts(vmsa, caa);
@@ -147,7 +149,7 @@ pub fn clear_pending_interrupts() {
 /// Update APIC interrupt emulation state for the current CPU.
 pub fn update_apic_emulation(vmsa: &mut VMSA, caa: Option<NonNull<SvsmCaa>>) {
     let _ = with_guest_apic_mut(|apic| {
-        apic.present_interrupts(this_cpu(), vmsa, caa);
+        apic.present_interrupts(&LocalApicCpuState, vmsa, caa);
     });
 }
 
@@ -178,18 +180,17 @@ pub fn use_apic_emulation() -> bool {
 
 /// Read an emulated APIC register on the current CPU.
 pub fn read_apic_register(register: u64) -> Result<u64, SvsmError> {
-    let cpu = this_cpu();
-    let mut vmsa_ref = cpu.guest_vmsa_ref();
+    let mut vmsa_ref = guest_vmsa_ref();
     let caa = vmsa_ref.caa();
     let vmsa = vmsa_ref.vmsa();
 
-    with_guest_apic_mut(|apic| apic.read_register(cpu, vmsa, caa, register))
+    with_guest_apic_mut(|apic| apic.read_register(&LocalApicCpuState, vmsa, caa, register))
         .ok_or(SvsmError::Apic(ApicError::Disabled))?
 }
 
 /// Write an emulated APIC register on the current CPU.
 pub fn write_apic_register(register: u64, value: u64) -> Result<(), SvsmError> {
-    let mut vmsa_ref = this_cpu().guest_vmsa_ref();
+    let mut vmsa_ref = guest_vmsa_ref();
     let caa = vmsa_ref.caa();
     let vmsa = vmsa_ref.vmsa();
 
@@ -562,7 +563,7 @@ impl LocalApic {
 
         // Check whether the current CPU matches the destination.
         let destination = icr.destination();
-        let apic_id = this_cpu().get_apic_id();
+        let apic_id = this_cpu_shared().apic_id();
         if Self::logical_destination_match(destination, apic_id) {
             self.post_icr_interrupt(icr);
         }
@@ -600,7 +601,7 @@ impl LocalApic {
         // If the target APIC ID matches the current processor, then treat this
         // as a self-IPI. Otherwise, locate the target processor by APIC ID.
         let destination = icr.destination();
-        if destination == this_cpu().get_apic_id() {
+        if destination == this_cpu_shared().apic_id() {
             self.post_icr_interrupt(icr);
             false
         } else {
@@ -642,7 +643,7 @@ impl LocalApic {
         if include_others {
             // Enumerate all processors in the system except for the
             // current CPU and indicate that an IPI has been requested.
-            let apic_id = this_cpu().get_apic_id();
+            let apic_id = this_cpu_shared().apic_id();
             for cpu in PERCPU_AREAS.iter() {
                 if cpu.apic_id() != apic_id {
                     Self::post_ipi_one_target(cpu, icr);
@@ -721,7 +722,7 @@ impl LocalApic {
     }
 
     fn handle_ldr_read(&self) -> u64 {
-        let apic_id = this_cpu().get_apic_id();
+        let apic_id = this_cpu_shared().apic_id();
         let ldr = ((apic_id & !0xF) << 12) | (1 << (apic_id & 0xF));
         ldr as u64
     }

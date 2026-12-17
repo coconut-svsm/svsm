@@ -135,7 +135,7 @@ unsafe fn td_accept_physical_page(addr: PhysAddr, size: PageSize) -> Result<(), 
             // SAFETY: the caller takes responsibility for the correct usage of
             // the physical address.
             unsafe {
-                let mapping = PerCPUPageMappingGuard::create(addr, addr + len, 0)?;
+                let mapping = PerCPUPageMappingGuard::create(addr, size)?;
                 mapping.virt_addr().as_mut_ptr::<u8>().write_bytes(0, len);
             }
             Ok(())
