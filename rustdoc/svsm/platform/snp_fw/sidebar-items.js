@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["FwMemRegion"],"fn":["copy_cpuid_table_to_fw","copy_secrets_page_to_fw","copy_tables_to_fw","launch_fw","merge_regions","prepare_fw_launch","print_fw_meta","svsm_validated_fw_regions","validate_fw_mem_region","validate_fw_memory","zero_caa_page"],"struct":["SevFWMetaData"]};
