@@ -30,10 +30,10 @@ use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use super::msr_protocol::{invalidate_page_msr, register_ghcb_gpa_msr, validate_page_msr};
 use super::{PvalidateOp, pvalidate};
 
-use zerocopy::{FromZeros, Immutable, IntoBytes};
+use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
 #[repr(C, packed)]
-#[derive(Debug, Default, Clone, Copy, IntoBytes, Immutable)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable)]
 pub struct PageStateChangeHeader {
     cur_entry: u16,
     end_entry: u16,
@@ -510,6 +510,56 @@ impl GHCB {
         Ok(())
     }
 
+    fn psc_read_header(&self) -> PageStateChangeHeader {
+        let mut header = PageStateChangeHeader::default();
+        for (dst, src) in header.as_mut_bytes().iter_mut().zip(&self.buffer) {
+            *dst = src.load(Ordering::Relaxed);
+        }
+        header
+    }
+
+    /// Retry incomplete PSC batches while preserving hypervisor-updated progress.
+    fn psc_run_batch(&self, end_entry: u16) -> Result<(), SvsmError> {
+        let mut last_cur_entry = 0;
+
+        let error = loop {
+            self.clear();
+            self.prepare_buffer();
+            if let Err(e) = self.vmgexit(GHCBExitCode::SNP_PSC, 0, 0) {
+                break self.get_exit_info_2_valid().err().unwrap_or(e);
+            }
+
+            // The reserved response field is ignored for forward compatibility.
+            let header = self.psc_read_header();
+            if header.end_entry != end_entry
+                || header.cur_entry < last_cur_entry
+                || header.cur_entry > end_entry + 1
+            {
+                break GhcbError::VmgexitInvalid;
+            }
+
+            if header.cur_entry > end_entry {
+                return Ok(());
+            }
+
+            // An incomplete request reports its status in SW_EXITINFO2.
+            let info2 = self.get_exit_info_2_valid()?;
+            if info2 != 0 {
+                break GhcbError::VmgexitError(0, info2);
+            }
+            last_cur_entry = header.cur_entry;
+        };
+
+        if let GhcbError::VmgexitError(_, info2) = error {
+            let info_high: u32 = (info2 >> 32) as u32;
+            let info_low: u32 = (info2 & 0xffff_ffffu64) as u32;
+            log::error!(
+                "GHCB SnpPageStateChange failed err_high: {info_high:#x} err_low: {info_low:#x}"
+            );
+        }
+        Err(error.into())
+    }
+
     pub fn ioio_in(&self, port: u16, size: GHCBIOSize) -> Result<u64, SvsmError> {
         self.clear();
 
@@ -655,8 +705,6 @@ impl GHCB {
             PageStateChangeOp::Unsmash => PSC_OP_UNSMASH,
         };
 
-        self.clear();
-
         let mut pages = region.iter_pages_largest().peekable();
         while let Some((paddr, size)) = pages.next() {
             let entry = self.psc_entry(paddr, op_mask, 0, size);
@@ -665,30 +713,14 @@ impl GHCB {
             entries += 1;
 
             if entries == max_entries || pages.peek().is_none() {
+                let end_entry = entries - 1;
                 let header = PageStateChangeHeader {
                     cur_entry: 0,
-                    end_entry: entries - 1,
+                    end_entry,
                     reserved: 0,
                 };
                 self.write_buffer(&header, 0)?;
-
-                self.prepare_buffer();
-
-                if let Err(mut e) = self.vmgexit(GHCBExitCode::SNP_PSC, 0, 0) {
-                    if let Err(err) = self.get_exit_info_2_valid() {
-                        e = err;
-                    }
-
-                    if let GhcbError::VmgexitError(_, info2) = e {
-                        let info_high: u32 = (info2 >> 32) as u32;
-                        let info_low: u32 = (info2 & 0xffff_ffffu64) as u32;
-                        log::error!(
-                            "GHCB SnpPageStateChange failed err_high: {info_high:#x} err_low: {info_low:#x}"
-                        );
-                    }
-                    return Err(e.into());
-                }
-
+                self.psc_run_batch(end_entry)?;
                 entries = 0;
             }
         }
