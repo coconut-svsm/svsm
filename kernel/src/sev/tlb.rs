@@ -85,10 +85,11 @@ fn flush_tlb_sync_range(global: bool, region: MemoryRegion<VirtAddr>, pgsize: Pa
             .min(start + usize::from(pgsize) * max_count)
             .page_align_up();
         let subregion = MemoryRegion::from_addresses(start, end);
-        let page_count = u16::try_from(subregion.len() / usize::from(pgsize)).unwrap();
+        let page_count = subregion.len().div_ceil(usize::from(pgsize));
+        let count = u16::try_from(page_count.checked_sub(1).expect("empty INVLPGB range")).unwrap();
 
         let ecx = InvlpgbEcx::new()
-            .with_count(page_count)
+            .with_count(count)
             .with_huge(pgsize == PageSize::Huge);
 
         let rax = InvlpgbRax::new()

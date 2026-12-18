@@ -607,7 +607,7 @@ impl LocalApic {
             // If the target CPU cannot be located, then simply drop the
             // request.
             if let Some(cpu) = PERCPU_AREAS.get_by_apic_id(destination) {
-                cpu.request_ipi(icr.vector());
+                Self::post_ipi_one_target(cpu, icr);
                 true
             } else {
                 false
