@@ -21,7 +21,7 @@ libaproxy = { workspace = true, optional = true }
 elf.workspace = true
 syscall.workspace = true
 
-fdt.workspace = true
+fdt = { workspace = true, optional = true }
 aes-gcm = { workspace = true, features = ["aes", "alloc", "zeroize"] }
 aes-kw = { workspace = true, features = ["zeroize"], optional = true }
 bitfield-struct.workspace = true
@@ -111,7 +111,7 @@ verus_all = [
 ]
 verus = ["verus_all", "verify_proof/noverify", "verify_external/noverify"]
 noverify = []
-virtio-drivers = ["dep:virtio-drivers", "dep:safe-mmio"]
+virtio-drivers = ["dep:virtio-drivers", "dep:safe-mmio", "dep:fdt"]
 block = ["virtio-drivers"]
 vsock = ["virtio-drivers"]
 uefivars = ["dep:virtfw-varstore", "dep:virtfw-libefi"]
