@@ -9,7 +9,7 @@
 extern crate alloc;
 
 use crate::address::{Address, PhysAddr};
-use crate::crypto::digest::{Algorithm, Sha512};
+use crate::crypto::sha512_digest;
 use crate::error::SvsmError;
 use crate::greq::services::get_extended_report;
 use crate::greq::{
@@ -27,6 +27,8 @@ use crate::vtpm::vtpm_get_manifest;
 use crate::sev::ghcb::GhcbError;
 use crate::types::PAGE_SHIFT;
 use alloc::{boxed::Box, vec::Vec};
+use cocoon_tpm_crypto::CryptoError;
+use cocoon_tpm_utils_common::io_slices::{BuffersSliceIoSlicesIter, IoSlicesIterCommon as _};
 use uuid::{Uuid, uuid};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout};
 
@@ -500,6 +502,20 @@ fn get_attestation_report(
     )
 }
 
+/// Map a hash [`CryptoError`] to a [`SvsmError`].
+///
+/// A memory allocation failure is not the requesting guest's fault and must
+/// not surface as an invalid request, so it maps to [`SvsmError::Mem`],
+/// which propagates to the guest as a fatal error. Any other failure
+/// indicates a problem with the digest computation itself and maps to
+/// [`SvsmError::NotSupported`].
+fn hash_error(err: CryptoError) -> SvsmError {
+    match err {
+        CryptoError::MemoryAllocationFailure => SvsmError::Mem,
+        _ => SvsmError::NotSupported,
+    }
+}
+
 #[cfg(any(feature = "vtpm", feature = "uefivars"))]
 fn attest_single_service(
     manifest: &[u8],
@@ -508,10 +524,12 @@ fn attest_single_service(
 ) -> Result<(), SvsmReqError> {
     let nonce = ops.get_nonce()?;
 
-    // Concatenate nonce and manifest and hash per page 29 of
+    // Hash nonce and manifest per page 29 of
     // "Secure VM Service Module for SEV-SNP Guests 58019 Rev. 1.00".
-    let nonce_and_manifest = [&nonce[..], manifest].concat();
-    let hash = Sha512::digest(&nonce_and_manifest);
+    let hash = sha512_digest(
+        BuffersSliceIoSlicesIter::new(&[nonce.as_slice(), manifest]).map_infallible_err(),
+    )
+    .map_err(hash_error)?;
 
     get_attestation_report(hash.as_slice(), manifest, params, &ops.op)
 }
@@ -542,12 +560,15 @@ fn attest_multiple_services(params: &mut RequestParams) -> Result<(), SvsmReqErr
     services.push(SVSM_ATTEST_UEFI_MM_GUID, uefi_mm_get_manifest()?);
 
     let manifest = services.to_vec()?;
-    let mut nonce_and_manifest = attest_op.get_nonce()?;
-    nonce_and_manifest.extend_from_slice(manifest.as_slice());
+    let nonce = attest_op.get_nonce()?;
 
-    // Concatenate nonce and manifest and hash per page 29 of
+    // Hash nonce and manifest per page 29 of
     // "Secure VM Service Module for SEV-SNP Guests 58019 Rev. 1.00".
-    let hash = Sha512::digest(&nonce_and_manifest);
+    let hash = sha512_digest(
+        BuffersSliceIoSlicesIter::new(&[nonce.as_slice(), manifest.as_slice()])
+            .map_infallible_err(),
+    )
+    .map_err(hash_error)?;
 
     // Get attestation report from PSP with Sha512(nonce||manifest) as REPORT_DATA.
     get_attestation_report(hash.as_slice(), manifest.as_slice(), params, &attest_op)

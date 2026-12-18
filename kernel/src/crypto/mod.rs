@@ -10,6 +10,8 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::collections::TryReserveError;
+use cocoon_tpm_crypto::{CryptoError, CryptoIoSlicesIter, hash::HashInstance};
+use cocoon_tpm_tpm2_interface::TpmiAlgHash;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::utils::vec::vec_sized;
@@ -57,102 +59,41 @@ impl core::fmt::Debug for SecretSlice {
     }
 }
 
-pub mod aead {
-    //! API for authentication encryption with associated data
+pub mod concat_kdf;
 
-    use crate::error::SvsmError;
-    use crate::sev::secrets_page::VMPCK_SIZE;
+/// Digest size of SHA-512 in bytes.
+pub const SHA512_DIGEST_SIZE: usize = 64;
 
-    // Message Header Format (AMD SEV-SNP spec. table 98)
+/// One-shot SHA-512 digest over the data provided by `data`.
+///
+/// Convenience wrapper over the streaming
+/// [`HashInstance`]: callers hashing
+/// data assembled from multiple buffers should pass a corresponding
+/// multi-buffer input (e.g. a
+/// [`BuffersSliceIoSlicesIter`](cocoon_tpm_utils_common::io_slices::BuffersSliceIoSlicesIter))
+/// instead of concatenating it first.
+///
+/// # Arguments:
+///
+/// * `data` - The data to digest, in the form of an
+///   [`CryptoIoSlicesIter`].
+///
+/// # Errors:
+///
+/// * [`CryptoError`] - The digest could not be computed, e.g. because of a
+///   memory allocation failure or a hash backend failure.
+pub fn sha512_digest<'a, D: CryptoIoSlicesIter<'a>>(
+    data: D,
+) -> Result<[u8; SHA512_DIGEST_SIZE], CryptoError> {
+    let mut hash = HashInstance::new(TpmiAlgHash::Sha512)?;
 
-    /// Authenticated tag size (128 bits)
-    pub const AUTHTAG_SIZE: usize = 16;
-    /// Initialization vector size (96 bits)
-    pub const IV_SIZE: usize = 12;
-    /// Key size
-    pub const KEY_SIZE: usize = VMPCK_SIZE;
+    hash.update(data)?;
 
-    /// AES-256 GCM
-    pub trait Aes256GcmTrait {
-        /// Encrypt the provided buffer using AES-256 GCM
-        ///
-        /// # Arguments
-        ///
-        /// * `iv`: Initialization vector
-        /// * `key`: 256-bit key
-        /// * `aad`: Additional authenticated data
-        /// * `inbuf`: Cleartext buffer to be encrypted
-        /// * `outbuf`: Buffer to store the encrypted data, it must be large enough to also
-        ///   hold the authenticated tag.
-        ///
-        /// # Returns
-        ///
-        /// * Success
-        ///     * `usize`: Number of bytes written to `outbuf`
-        /// * Error
-        ///     * [SvsmError]
-        fn encrypt(
-            iv: &[u8; IV_SIZE],
-            key: &[u8; KEY_SIZE],
-            aad: &[u8],
-            inbuf: &[u8],
-            outbuf: &mut [u8],
-        ) -> Result<usize, SvsmError>;
+    let mut digest = [0u8; SHA512_DIGEST_SIZE];
+    hash.finalize_into(&mut digest)?;
 
-        /// Decrypt the provided buffer using AES-256 GCM
-        ///
-        /// # Returns
-        ///
-        /// * `iv`: Initialization vector
-        /// * `key`: 256-bit key
-        /// * `aad`: Additional authenticated data
-        /// * `inbuf`: Cleartext buffer to be decrypted, followed by the authenticated tag
-        /// * `outbuf`: Buffer to store the decrypted data
-        ///
-        /// # Returns
-        ///
-        /// * Success
-        ///     * `usize`: Number of bytes written to `outbuf`
-        /// * Error
-        ///     * [SvsmError]
-        fn decrypt(
-            iv: &[u8; IV_SIZE],
-            key: &[u8; KEY_SIZE],
-            aad: &[u8],
-            inbuf: &[u8],
-            outbuf: &mut [u8],
-        ) -> Result<usize, SvsmError>;
-    }
-
-    /// Aes256Gcm type
-    #[derive(Copy, Clone, Debug)]
-    pub struct Aes256Gcm;
+    Ok(digest)
 }
-
-pub mod digest {
-    //! API for message digests.
-
-    extern crate alloc;
-
-    use alloc::vec::Vec;
-
-    // Note the typical new/update/finish API is not initially supported due
-    // to our inability to hide an abstract implementation's state representation
-    // behind a type without any fields.
-
-    pub trait Algorithm {
-        /// Digests `input` into an output vector of size `OUTPUT_LEN`.
-        fn digest(input: &[u8]) -> Vec<u8>;
-    }
-
-    /// Sha512 type
-    #[derive(Copy, Clone, Debug)]
-    pub struct Sha512;
-}
-
-// Crypto implementations supported. Only one of them must be compiled-in.
-
-pub mod rustcrypto;
 
 mod rng;
 pub use rng::{SvsmRng, get_svsm_rng};

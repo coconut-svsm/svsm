@@ -22,8 +22,6 @@ elf.workspace = true
 syscall.workspace = true
 
 fdt.workspace = true
-aes-gcm = { workspace = true, features = ["aes", "alloc", "zeroize"] }
-aes-kw = { workspace = true, features = ["zeroize"], optional = true }
 bitfield-struct.workspace = true
 bitflags.workspace = true
 cocoon-tpm-crypto = { workspace = true, features = [
@@ -34,6 +32,8 @@ cocoon-tpm-crypto = { workspace = true, features = [
     # At least one of block cipher, mode and hash is needed,
     # otherwise compilation will fail due to empty enums.
     "aes",
+    "aes_gcm",
+    "aes_kw",
     "cfb",
     "sha256",
     "sha384",
@@ -50,7 +50,6 @@ cocoon-tpm-storage = { workspace = true, features = ["zeroize"], optional = true
 cocoon-tpm-tpm2-interface = { workspace = true }
 cocoon-tpm-utils-async = { workspace = true }
 cocoon-tpm-utils-common = { workspace = true }
-concat-kdf = { workspace = true, optional = true }
 gdbstub = { workspace = true, optional = true }
 gdbstub_arch = { workspace = true, optional = true }
 igvm_defs = { workspace = true, features = ["unstable"] }
@@ -64,8 +63,6 @@ serde = { workspace = true, optional = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, optional = true, features = ["alloc"] }
 zerocopy = { workspace = true, features = ["alloc", "derive"] }
 release.workspace = true
-# Need "force-soft", see https://github.com/RustCrypto/hashes/issues/446
-sha2 = { workspace = true, features = ["force-soft"] }
 uuid.workspace = true
 safe-mmio = { workspace = true, optional = true }
 virtio-drivers = { workspace = true, optional = true }
@@ -84,21 +81,14 @@ zeroize = { workspace = true, features = ["alloc", "derive"] }
 test.workspace = true
 
 [features]
-attest = [
-    "vsock",
-    "dep:aes-kw",
-    "dep:concat-kdf",
-    "dep:kbs-types",
-    "dep:libaproxy",
-    "dep:serde",
-    "dep:serde_json",
-]
+attest = ["vsock", "dep:kbs-types", "dep:libaproxy", "dep:serde", "dep:serde_json"]
 attest-serial = ["attest"]
 
 default = []
+openssl = ["cocoon-tpm-crypto/openssl"]
 persistence = ["dep:cocoon-tpm-storage", "block", "attest"]
 enable-gdb = ["dep:gdbstub", "dep:gdbstub_arch"]
-vtpm = ["dep:libtcgtpm"]
+vtpm = ["dep:libtcgtpm", "openssl"]
 nosmep = []
 nosmap = []
 verus_all = [
