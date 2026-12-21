@@ -1,10 +1,7 @@
 name: qemu
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,6 +37,15 @@ jobs:
           submodules: true
           fetch-depth: 1
 
+      - name: Download QEMU test image
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: qemu-test-igvm
+          path: bin/
+
+      - name: Check downloaded QEMU test image
+        run: test -s bin/coconut-test-qemu.igvm
+
       - name: Calculate SHA for qemu.yml
         run: |
           QEMU_YML_SHA=$(shasum .github/workflows/qemu.yml | awk '{print $1}')
@@ -56,9 +62,7 @@ jobs:
         name: Enable Ubuntu source repositories
         run: |
           sudo sed -i 's/^Types: deb/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-
-      - name: Apt update
-        run: sudo apt-get update
+          sudo apt-get update
 
       - if: ${{ steps.qemu_cache.outputs.cache-hit != 'true' }}
         name: Build QEMU
@@ -119,25 +123,11 @@ jobs:
 
           popd
 
-      ## TODO: We can replace the SVSM build step and download the IGVM file as an artifact
-        # from the "Rust check" jobs instread to speed things up.
-
-      - name: Install latest nightly
-        run: rustup toolchain install nightly -t x86_64-unknown-none --profile minimal --force -c rustfmt
-
-      - name: Install TPM 2.0 Reference Implementation build dependencies
-        run: sudo apt install -y build-essential cmake pkg-config
-
       - name: Set up KVM permissions
         run: sudo chmod 666 /dev/kvm
 
       - name: Set up vhost-vsock permissions
         run: sudo chmod 666 /dev/vhost-vsock
-
-      - name: Build test
-        run: make bin/coconut-test-qemu.igvm
-
-      ########################
 
       - name: Enable KVM diagnostic logging
         run: |

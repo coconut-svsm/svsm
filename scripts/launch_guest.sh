@@ -16,7 +16,6 @@ SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 # so using a value other than 1 is only reducing physical addressing range
 # in the guest.
 REDUCED_PHYS_BITS=1
-C_BIT_POS=$(cargo run --package cbit || true)
 COM1_SERIAL="-serial mon:stdio" # console
 COM2_SERIAL="-serial null"  # debug
 COM3_SERIAL="-serial null"  # used by hyper-v
@@ -162,6 +161,7 @@ case "$CGS" in
     MEMORY=memory-backend-ram,size=$MEMORY_SIZE,id=mem0,prealloc=false
     ;;
   sev)
+    C_BIT_POS=$(cargo run --package cbit || true)
     SNP_GUEST="-object sev-snp-guest,id=cgs0,cbitpos=$C_BIT_POS,reduced-phys-bits=$REDUCED_PHYS_BITS"
     MEMORY=memory-backend-memfd,size=$MEMORY_SIZE,id=mem0,share=true,prealloc=false,reserve=false
     ;;
