@@ -8,7 +8,7 @@ use crate::task::{context_switch_stack, current_stack};
 use crate::{
     address::{Address, VirtAddr},
     cpu::idt::common::{X86ExceptionContext, is_exception_handler_return_site},
-    cpu::percpu::try_this_cpu,
+    cpu::percpu::try_current_cpu_index,
     cpu::tss::double_fault_stack,
     debug::symbols::resolve_symbol,
     mm::{STACK_SIZE, STACK_TOTAL_SIZE, SVSM_CONTEXT_SWITCH_STACK, SVSM_STACK_IST_DF_BASE},
@@ -59,7 +59,7 @@ impl StackUnwinder {
                  options(att_syntax));
         };
 
-        let stacks: StacksBounds = if try_this_cpu().is_some() {
+        let stacks: StacksBounds = if try_current_cpu_index().is_some() {
             let current_stack = current_stack();
             let cs_stack = context_switch_stack()
                 .map_or(MemoryRegion::new(VirtAddr::null(), 0), |tos| {

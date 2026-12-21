@@ -9,7 +9,7 @@ extern crate alloc;
 use crate::address::PhysAddr;
 use crate::boot_params::BootParams;
 use crate::cpu::cpuid::copy_cpuid_table_to;
-use crate::cpu::percpu::{PERCPU_VMSAS, this_cpu};
+use crate::cpu::percpu::{PERCPU_VMSAS, alloc_guest_vmsa, guest_vmsa_ref, update_guest_mappings};
 use crate::cpu::smp::this_cpu_shared;
 use crate::error::SvsmError;
 use crate::mm::PerCPUPageMappingGuard;
@@ -82,7 +82,7 @@ unsafe fn validate_fw_mem_region(
 
     for (paddr, size) in region.iter_pages_largest() {
         let len = usize::from(size);
-        let guard = PerCPUPageMappingGuard::create(paddr, paddr + len, 0)?;
+        let guard = PerCPUPageMappingGuard::create(paddr, size)?;
         let vaddr = guard.virt_addr();
 
         // SAFETY: the virtual address mapping is known to point to the guest
@@ -289,9 +289,9 @@ pub fn prepare_fw_launch(fw_meta: &SevFWMetaData) -> Result<(), SvsmError> {
     assert!(fw_meta.caa_page.is_some());
 
     let caa = fw_meta.caa_page.unwrap();
-    let vmsa = this_cpu().alloc_guest_vmsa()?;
+    let vmsa = alloc_guest_vmsa()?;
     this_cpu_shared().update_guest_caa(caa);
-    this_cpu().update_guest_mappings()?;
+    update_guest_mappings()?;
 
     PERCPU_VMSAS.register(vmsa, caa, 0, false)?;
 
@@ -299,8 +299,7 @@ pub fn prepare_fw_launch(fw_meta: &SevFWMetaData) -> Result<(), SvsmError> {
 }
 
 pub fn launch_fw(boot_params: &BootParams<'_>) -> Result<(), SvsmError> {
-    let cpu = this_cpu();
-    let mut vmsa_ref = cpu.guest_vmsa_ref();
+    let mut vmsa_ref = guest_vmsa_ref();
     let vmsa_pa = vmsa_ref.vmsa_phys().unwrap();
     let vmsa = vmsa_ref.vmsa();
 

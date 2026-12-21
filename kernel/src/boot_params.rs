@@ -10,7 +10,8 @@ use crate::acpi::tables::{ACPICPUInfo, ACPITable, load_acpi_cpu_info};
 use crate::address::{Address, PhysAddr, VirtAddr};
 use crate::error::SvsmError;
 use crate::mm::alloc::free_multiple_pages;
-use crate::mm::{PAGE_SIZE, PerCPUPageMappingGuard, TryPtr};
+use crate::mm::global_memory::map_global_phys;
+use crate::mm::{PAGE_SIZE, TryPtr};
 use crate::platform::SevFWMetaData;
 use crate::utils::{MemoryRegion, round_to_pages};
 use alloc::vec::Vec;
@@ -233,8 +234,7 @@ impl BootParams<'_> {
             "Filling guest IGVM memory map at {mem_map_gpa:#018x} size {mem_map_size:#018x}"
         );
 
-        let mem_map_mapping =
-            PerCPUPageMappingGuard::create(mem_map_region.start(), mem_map_region.end(), 0)?;
+        let mem_map_mapping = map_global_phys(mem_map_region, true)?;
         let mem_map_va = mem_map_mapping.virt_addr();
 
         // Calculate the maximum number of entries that can be inserted.

@@ -7,7 +7,8 @@
 use super::TprGuard;
 use super::cpuset::{AtomicCpuSet, CpuSet};
 use super::idt::common::IPI_VECTOR;
-use super::percpu::{PERCPU_AREAS, PerCpuShared, this_cpu};
+use super::percpu::{PERCPU_AREAS, PerCpuShared};
+use super::smp::this_cpu_shared;
 use super::x86::apic_post_irq;
 use crate::error::SvsmError;
 use crate::types::{TPR_IPI, TPR_SYNCH};
@@ -326,7 +327,7 @@ impl Default for IpiBoard {
 // is consumed as a dynamic dispatch trait to avoid explosion due to multiple
 // generic message implementations.
 fn send_ipi(target_set: IpiTarget<'_>, ipi_helper: &mut dyn IpiHelper) {
-    let sender_cpu_index = this_cpu().get_cpu_index();
+    let sender_cpu_index = this_cpu_shared().cpu_index();
 
     // Raise TPR to synch level to prevent reentrant attempts to send an IPI.
     let tpr_guard = TprGuard::raise(TPR_SYNCH);
@@ -334,7 +335,7 @@ fn send_ipi(target_set: IpiTarget<'_>, ipi_helper: &mut dyn IpiHelper) {
     // Obtain a reference to the IPI board of the current CPU.
     // SAFETY: Raising TPR to synch level proves that no other context
     // could be trying to configure the IPI board of the current processor.
-    let ipi_board = unsafe { &this_cpu().shared().ipi_state().ipi_board };
+    let ipi_board = unsafe { &this_cpu_shared().ipi_state().ipi_board };
 
     // Initialize the IPI board to describe this request.  Since no request
     // can be outstanding right now, the pending count must be zero, and
@@ -557,7 +558,7 @@ unsafe fn receive_single_ipi(board: &IpiBoard) {
 pub fn handle_ipi_interrupt() {
     // SAFETY: The request set will be used to determine which senders have
     // targeted the current CPU, and memebers will only be removed, not added.
-    let request_set = unsafe { &this_cpu().shared().ipi_state().request_set };
+    let request_set = unsafe { &this_cpu_shared().ipi_state().request_set };
 
     // Enumerate all CPUs in the request set and process the request identified
     // by each.
@@ -633,7 +634,7 @@ mod tests {
             Self {
                 value,
                 drop_count,
-                cpu_index: this_cpu().get_cpu_index(),
+                cpu_index: this_cpu_shared().cpu_index(),
             }
         }
     }
@@ -643,7 +644,7 @@ mod tests {
             // Drop must only be called on the CPU that created the message.
             // Otherwise, the drop count reference may point to the wrong
             // data.
-            assert_eq!(this_cpu().get_cpu_index(), self.cpu_index);
+            assert_eq!(this_cpu_shared().cpu_index(), self.cpu_index);
             *self.drop_count += 1;
         }
     }

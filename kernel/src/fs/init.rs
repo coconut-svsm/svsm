@@ -6,7 +6,8 @@
 
 use crate::address::{Address, PhysAddr};
 use crate::error::SvsmError;
-use crate::mm::ptguards::PerCPUPageMappingGuard;
+use crate::mm::global_memory::map_global_phys;
+use crate::utils::MemoryRegion;
 use packit::PackItArchiveDecoder;
 
 use super::*;
@@ -40,7 +41,11 @@ pub fn populate_ram_fs(kernel_fs_start: u64, kernel_fs_end: u64) -> Result<(), S
 
     log::info!("Unpacking FS archive...");
 
-    let guard = PerCPUPageMappingGuard::create(pstart.page_align(), pend.page_align_up(), 0)?;
+    let end = pend
+        .checked_page_align_up()
+        .ok_or(SvsmError::InvalidAddress)?;
+    let region = MemoryRegion::from_addresses(pstart.page_align(), end);
+    let guard = map_global_phys(region, false)?;
     let vstart = guard.virt_addr() + pstart.page_offset();
 
     // SAFETY: `vstart` is just mapped and the mapping covers the entire `size`

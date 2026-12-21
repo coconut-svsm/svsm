@@ -5,6 +5,7 @@
 // Author: Joerg Roedel <jroedel@suse.de>
 
 use crate::address::{PhysAddr, VirtAddr};
+use crate::cpu::cpuset::MAX_CPUS;
 use crate::mm::pagetable::{PageFrame, PageTable};
 use crate::utils::immut_after_init::ImmutAfterInitCell;
 
@@ -181,65 +182,105 @@ pub const SVSM_GLOBAL_MAPPING_BASE: VirtAddr = SVSM_GLOBAL_BASE.const_add(256 * 
 /// Shared mappings region end
 pub const SVSM_GLOBAL_MAPPING_END: VirtAddr = SVSM_GLOBAL_MAPPING_BASE.const_add(SIZE_1G);
 
+/// Top-level index of the shared kernel VMR.
+pub const PGTABLE_LVL3_IDX_GLOBAL_VMR: usize = 509;
+pub const SVSM_GLOBAL_VMR_BASE: VirtAddr = virt_from_idx(PGTABLE_LVL3_IDX_GLOBAL_VMR);
+pub const SVSM_GLOBAL_VMR_END: VirtAddr = SVSM_GLOBAL_VMR_BASE.const_add(SIZE_LEVEL3);
+
 /// PerCPU mappings level 3 index
 pub const PGTABLE_LVL3_IDX_PERCPU: usize = 510;
 
-/// Base Address of shared memory region
+/// Base address of the per-CPU memory region.
 pub const SVSM_PERCPU_BASE: VirtAddr = virt_from_idx(PGTABLE_LVL3_IDX_PERCPU);
 
-/// End Address of per-cpu memory region
+/// End address of the per-CPU memory region.
 pub const SVSM_PERCPU_END: VirtAddr = SVSM_PERCPU_BASE.const_add(SIZE_LEVEL3);
 
-/// PerCPU CAA mappings
-pub const SVSM_PERCPU_CAA_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(2 * SIZE_LEVEL0);
+pub(crate) const PERCPU_SECTION_STRIDE: usize = 64 * SIZE_1K;
+// Keep this limit in sync with svsm.lds.
+#[cfg(target_os = "none")]
+pub(crate) const PERCPU_TEMPLATE_LIMIT: usize = 32 * SIZE_1K;
 
-/// PerCPU VMSA mappings
-pub const SVSM_PERCPU_VMSA_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(4 * SIZE_LEVEL0);
+// The VMSA and CAA sit at the top of each slot, with an unmapped page
+// above, between, and below the mappings.
+pub(crate) const PERCPU_VMSA_OFFSET: usize = PERCPU_SECTION_STRIDE - 2 * PAGE_SIZE;
+pub(crate) const PERCPU_CAA_OFFSET: usize = PERCPU_SECTION_STRIDE - 4 * PAGE_SIZE;
 
-/// Region for PerCPU Stacks
-pub const SVSM_PERCPU_STACKS_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(SIZE_LEVEL1);
+const _: () = assert!(PERCPU_SECTION_STRIDE % PAGE_SIZE == 0);
 
-/// Shadow stack address of the per-cpu init task
-pub const SVSM_SHADOW_STACKS_INIT_TASK: VirtAddr = SVSM_PERCPU_STACKS_BASE;
+#[cfg(target_os = "none")]
+const _: () = {
+    assert!(PERCPU_TEMPLATE_LIMIT % PAGE_SIZE == 0);
+    assert!(PERCPU_TEMPLATE_LIMIT + PAGE_SIZE <= PERCPU_CAA_OFFSET);
+};
 
-/// Stack address to use during context switches
-pub const SVSM_CONTEXT_SWITCH_STACK: VirtAddr =
-    SVSM_SHADOW_STACKS_INIT_TASK.const_add(STACK_TOTAL_SIZE);
+/// Number of live temporary mappings per CPU, by page size.
+pub const PERCPU_TEMP_SLOTS_2M: usize = 1;
+pub const PERCPU_TEMP_SLOTS_4K: usize = 2;
 
-/// Shadow stack address to use during context switches
-pub const SVSM_CONTEXT_SWITCH_SHADOW_STACK: VirtAddr =
-    SVSM_CONTEXT_SWITCH_STACK.const_add(STACK_TOTAL_SIZE);
+// Each temporary mapping slot is followed by an equally sized unmapped guard.
+pub const SVSM_PERCPU_TEMP_SIZE_2M: usize = MAX_CPUS * PERCPU_TEMP_SLOTS_2M * 2 * PAGE_SIZE_2M;
+pub const SVSM_PERCPU_TEMP_SIZE_4K: usize = MAX_CPUS * PERCPU_TEMP_SLOTS_4K * 2 * PAGE_SIZE;
 
-///  IST Stacks base address
-pub const SVSM_STACKS_IST_BASE: VirtAddr =
-    SVSM_CONTEXT_SWITCH_SHADOW_STACK.const_add(STACK_TOTAL_SIZE);
+// Place regions consecutively, allowing explicit gaps at fixed offsets.
+macro_rules! address_space_layout {
+    (base: $base:expr, limit: $limit:expr; $($regions:tt)*) => {
+        address_space_layout!(@place $base, $limit, $base; $($regions)*);
+    };
+    (@place $base:expr, $limit:expr, $next:expr;) => {
+        const _: () = assert!(($next).as_usize() <= ($limit).as_usize());
+    };
+    (@place $base:expr, $limit:expr, $next:expr; at $offset:expr; $($rest:tt)*) => {
+        const _: () = assert!(
+            ($next).as_usize() <= ($base).const_add($offset).as_usize()
+        );
+        address_space_layout!(@place $base, $limit, ($base).const_add($offset); $($rest)*);
+    };
+    (@place $base:expr, $limit:expr, $next:expr;
+     $(#[$doc:meta])* $vis:vis $name:ident: $size:expr, align $align:expr; $($rest:tt)*) => {
+        $(#[$doc])*
+        $vis const $name: VirtAddr = $next;
+        address_space_layout!(@place $base, $limit, {
+            let size = $size;
+            let align = $align;
+            assert!(size > 0 && size % align == 0);
+            assert!($name.as_usize() % align == 0);
+            $name.const_add(size)
+        }; $($rest)*);
+    };
+}
 
-/// DoubleFault IST stack base address
-pub const SVSM_STACK_IST_DF_BASE: VirtAddr = SVSM_STACKS_IST_BASE;
-/// DoubleFault ISST shadow stack base address
-pub const SVSM_SHADOW_STACK_ISST_DF_BASE: VirtAddr =
-    SVSM_STACKS_IST_BASE.const_add(STACK_TOTAL_SIZE);
+address_space_layout! {
+    base: SVSM_PERCPU_BASE, limit: SVSM_PERCPU_END;
 
-/// PerCPU XSave Context area base address
-pub const SVSM_XSAVE_AREA_BASE: VirtAddr =
-    SVSM_SHADOW_STACK_ISST_DF_BASE.const_add(STACK_TOTAL_SIZE);
+    at SIZE_LEVEL1;
+    /// Shadow stack address of the per-CPU init task.
+    pub SVSM_SHADOW_STACKS_INIT_TASK: STACK_TOTAL_SIZE, align PAGE_SIZE;
+    /// Stack address to use during context switches.
+    pub SVSM_CONTEXT_SWITCH_STACK: STACK_TOTAL_SIZE, align PAGE_SIZE;
+    /// Shadow stack address to use during context switches.
+    pub SVSM_CONTEXT_SWITCH_SHADOW_STACK: STACK_TOTAL_SIZE, align PAGE_SIZE;
+    /// Double-fault IST stack base address.
+    pub SVSM_STACK_IST_DF_BASE: STACK_TOTAL_SIZE, align PAGE_SIZE;
+    /// Double-fault ISST shadow stack base address.
+    pub SVSM_SHADOW_STACK_ISST_DF_BASE: STACK_TOTAL_SIZE, align PAGE_SIZE;
+    /// Per-CPU XSAVE context area base address.
+    pub SVSM_XSAVE_AREA_BASE: STACK_TOTAL_SIZE, align PAGE_SIZE;
 
-/// Base Address for temporary mappings - used by page-table guards
-pub const SVSM_PERCPU_TEMP_BASE: VirtAddr = SVSM_PERCPU_BASE.const_add(SIZE_LEVEL2);
+    /// CPU-indexed slots for the linker template copies and guest mappings.
+    pub(crate) PERCPU_SECTION_BASE: MAX_CPUS * PERCPU_SECTION_STRIDE, align PERCPU_SECTION_STRIDE;
 
-// Below is space for 512 temporary 4k mappings and 511 temporary 2M mappings
+    at SIZE_LEVEL2;
+    /// Temporary 2 MiB mapping slots.
+    pub SVSM_PERCPU_TEMP_BASE_2M: SVSM_PERCPU_TEMP_SIZE_2M, align PAGE_SIZE_2M;
+    /// Temporary 4 KiB mapping slots.
+    pub SVSM_PERCPU_TEMP_BASE_4K: SVSM_PERCPU_TEMP_SIZE_4K, align PAGE_SIZE;
+}
 
-/// Start and End for PAGE_SIZEed temporary mappings
-pub const SVSM_PERCPU_TEMP_BASE_4K: VirtAddr = SVSM_PERCPU_TEMP_BASE;
-pub const SVSM_PERCPU_TEMP_END_4K: VirtAddr = SVSM_PERCPU_TEMP_BASE_4K.const_add(SIZE_LEVEL1);
-pub const SVSM_PERCPU_TEMP_SIZE_4K: usize = SIZE_LEVEL1;
-
-/// Start and End for PAGE_SIZEed temporary mappings
-pub const SVSM_PERCPU_TEMP_BASE_2M: VirtAddr = SVSM_PERCPU_TEMP_BASE.const_add(SIZE_LEVEL1);
-pub const SVSM_PERCPU_TEMP_END_2M: VirtAddr = SVSM_PERCPU_TEMP_BASE.const_add(SIZE_LEVEL2);
-pub const SVSM_PERCPU_TEMP_SIZE_2M: usize = SVSM_PERCPU_TEMP_END_2M
-    .const_sub(SVSM_PERCPU_TEMP_BASE_2M.as_usize())
-    .as_usize();
+/// Base address of the per-CPU stack region.
+pub const SVSM_PERCPU_STACKS_BASE: VirtAddr = SVSM_SHADOW_STACKS_INIT_TASK;
+/// Base address of the IST stacks.
+pub const SVSM_STACKS_IST_BASE: VirtAddr = SVSM_STACK_IST_DF_BASE;
 
 /// Task mappings level 3 index
 pub const PGTABLE_LVL3_IDX_PERTASK: usize = 508;

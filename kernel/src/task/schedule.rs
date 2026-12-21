@@ -45,12 +45,13 @@ use super::{
 use crate::address::{Address, VirtAddr};
 use crate::cpu::IrqGuard;
 use crate::cpu::idt::common::SCHEDULE_VECTOR;
-use crate::cpu::irq_state::{irq_nesting_count, raw_get_tpr};
+use crate::cpu::irq_state::{irq_nesting_count, raw_get_tpr, with_irq_state};
 use crate::cpu::msr::write_msr;
 use crate::cpu::percpu::PERCPU_AREAS;
 use crate::cpu::percpu::PERCPU_SHARED_INDEX_OFFSET;
-use crate::cpu::percpu::{current_task, this_cpu};
+use crate::cpu::percpu::current_task;
 use crate::cpu::shadow_stack::{IS_CET_ENABLED, PL0_SSP, is_cet_ss_enabled};
+use crate::cpu::smp::this_cpu_shared;
 use crate::cpu::sse::{sse_restore_context, sse_save_context};
 use crate::cpu::tss::set_tss_rsp0;
 use crate::cpu::x86::apic_post_irq;
@@ -58,6 +59,8 @@ use crate::error::SvsmError;
 use crate::fs::Directory;
 use crate::locking::{RWLock, SpinLock};
 use crate::mm::SVSM_CONTEXT_SWITCH_SHADOW_STACK;
+use crate::mm::pagetable::populate_percpu_mappings;
+use crate::mm::ptguards::has_percpu_mappings;
 use crate::platform::SVSM_PLATFORM;
 use crate::utils::MemoryRegion;
 use alloc::boxed::Box;
@@ -346,8 +349,8 @@ pub fn start_kernel_task<S: Into<Arc<str>>>(
     start_info: KernelThreadStartInfo,
     name: S,
 ) -> Result<TaskPointer, SvsmError> {
-    let cpu = this_cpu();
-    let task = Task::create(cpu, start_info, name.into())?;
+    let cpu = this_cpu_shared();
+    let task = Task::create(start_info, name.into())?;
     TASKLIST.lock().list().push_back(task.clone());
 
     // Put task on the runqueue of this CPU
@@ -372,9 +375,8 @@ pub fn start_kernel_task<S: Into<Arc<str>>>(
 /// A new instance of [`TaskPointer`] on success, [`SvsmError`] on failure.
 pub fn start_kernel_thread(start_info: KernelThreadStartInfo) -> Result<TaskPointer, SvsmError> {
     let current_task = current_task();
-    let cpu = this_cpu();
+    let cpu = this_cpu_shared();
     let task = Task::create_thread(
-        cpu,
         start_info,
         current_task.get_task_name().clone(),
         current_task,
@@ -405,8 +407,7 @@ pub fn create_user_task<S: Into<Arc<str>>>(
     root: Arc<dyn Directory>,
     name: S,
 ) -> Result<TaskPointer, SvsmError> {
-    let cpu = this_cpu();
-    Task::create_user(cpu, info, root, name.into())
+    Task::create_user(info, root, name.into())
 }
 
 /// Finished user-space task creation by putting the task on the global
@@ -420,12 +421,18 @@ pub fn finish_user_task(task: TaskPointer) {
     TASKLIST.lock().list().push_back(task.clone());
 
     // Put task on the runqueue of this CPU
-    this_cpu().runqueue_mut().prepare_run_task(task);
+    this_cpu_shared().runqueue_mut().prepare_run_task(task);
+}
+
+pub fn setup_idle_task(start_info: KernelThreadStartInfo) -> Result<(), SvsmError> {
+    let idle_task = Task::create(start_info, Arc::from("idle"))?;
+    this_cpu_shared().runqueue_mut().set_idle_task(idle_task);
+    Ok(())
 }
 
 /// Check to see if the task scheduled on the current processor has the given id
 pub fn is_current_task(id: u32) -> bool {
-    match &this_cpu().runqueue().current_task {
+    match &this_cpu_shared().runqueue().current_task {
         Some(current_task) => current_task.get_task_id() == id,
         None => id == INITIAL_TASK_ID,
     }
@@ -453,8 +460,7 @@ pub fn wait_for_termination(task: TaskPointer) {
 ///
 /// This function must only be called after scheduling is initialized, otherwise it will panic.
 fn current_task_terminated() {
-    let cpu = this_cpu();
-    let mut rq = cpu.runqueue_mut();
+    let mut rq = this_cpu_shared().runqueue_mut();
 
     let task_node = rq
         .current_task
@@ -501,7 +507,7 @@ pub fn go_idle() {
     // one time.
     let task = current_task();
     task.set_task_blocked();
-    let mut runqueue = this_cpu().runqueue_mut();
+    let mut runqueue = this_cpu_shared().runqueue_mut();
     assert!(runqueue.wake_from_idle.is_none());
     runqueue.wake_from_idle = Some(task);
     drop(runqueue);
@@ -518,7 +524,7 @@ pub fn set_affinity(cpu_index: usize) {
 
     // Affinity signaling is only required if the target CPU is not the current
     // CPU.
-    if cpu_index != this_cpu().get_cpu_index() {
+    if cpu_index != this_cpu_shared().cpu_index() {
         let task = current_task();
         let target_cpu = PERCPU_AREAS.get_by_cpu_index(cpu_index);
 
@@ -622,10 +628,14 @@ pub unsafe fn complete_task_switch(prev: usize) -> Option<TaskPointer> {
 /// calculation of task pointers can be incorrect.
 pub unsafe fn schedule_init() {
     let guard = IrqGuard::new();
+    with_irq_state(|irq_state| irq_state.set_restore_state(true));
+    let task = this_cpu_shared().runqueue_mut().schedule_init();
+    set_current_stack(task.stack_bounds());
+
     // SAFETY: The caller guarantees that there is no current task, and the
     // pointer obtained for the next task will always be correct, thus
     // providing a guarantee that the task switch will be safe.
-    let prev_task = unsafe { switch_to(None, this_cpu().schedule_init()) };
+    let prev_task = unsafe { switch_to(None, task) };
 
     // Drop the interrupt guard before allowing the previous task reference to
     // go out of scope.  This ensures that the task destructor will run with
@@ -640,7 +650,7 @@ pub fn scheduler_idle() {
     // scheduler state does not change before committing to go idle.
     let guard = IrqGuard::new();
 
-    let queue_empty = this_cpu().runqueue_mut().run_list.front().is_null();
+    let queue_empty = this_cpu_shared().runqueue_mut().run_list.front().is_null();
 
     if queue_empty {
         SVSM_PLATFORM.idle_halt(&guard);
@@ -648,6 +658,10 @@ pub fn scheduler_idle() {
 }
 
 fn preemption_checks() {
+    assert!(
+        !has_percpu_mappings(),
+        "cannot schedule with live per-CPU mappings"
+    );
     assert!(irq_nesting_count() == 0);
     assert!(raw_get_tpr() == 0);
 }
@@ -661,7 +675,7 @@ pub unsafe fn update_task_percpu_page_tables(t: *const Task) {
     // SAFETY: the caller guarantees the correctness of the task pointer.
     let task = unsafe { &*t };
     let mut pt = task.page_table.lock_write();
-    this_cpu().populate_page_table(&mut pt);
+    populate_percpu_mappings(&mut pt);
 }
 
 /// Perform a task switch and hand the CPU over to the next task on the
@@ -682,7 +696,9 @@ fn select_new_task(reschedule: bool, irq_guard: Option<IrqGuard>) {
     // now.
     let guard = irq_guard.unwrap_or_default();
 
-    let work = this_cpu().schedule_prepare(reschedule);
+    let work = this_cpu_shared()
+        .runqueue_mut()
+        .schedule_prepare(reschedule);
 
     // !!! Runqueue lock must be released here !!!
     let prev_task = if let Some((current, next)) = work {
@@ -741,7 +757,7 @@ fn select_new_task(reschedule: bool, irq_guard: Option<IrqGuard>) {
 
 pub fn wake_and_schedule_task(task: TaskPointer) {
     debug_assert!(!task.is_running());
-    this_cpu().runqueue_mut().prepare_run_task(task);
+    this_cpu_shared().runqueue_mut().prepare_run_task(task);
     schedule();
 }
 
@@ -959,7 +975,8 @@ mod test {
     use super::start_kernel_thread;
     use super::wait_for_termination;
     use crate::address::Address;
-    use crate::cpu::percpu::{PERCPU_AREAS, current_task, this_cpu};
+    use crate::cpu::percpu::{PERCPU_AREAS, current_task};
+    use crate::cpu::smp::this_cpu_shared;
     use crate::task::pcid::pcid_supported;
     use core::sync::atomic::AtomicBool;
     use core::sync::atomic::AtomicU32;
@@ -1024,7 +1041,7 @@ mod test {
     const MULTI_WAITER_TASK_INCREMENT: u32 = 10;
 
     fn multi_waiter_target(_: usize) {
-        let current_cpu = this_cpu().get_cpu_index();
+        let current_cpu = this_cpu_shared().cpu_index();
         let target_cpu = PERCPU_AREAS.len() - 1;
         set_affinity(if current_cpu == target_cpu {
             0
@@ -1109,19 +1126,19 @@ mod test {
     #[test]
     #[cfg_attr(not(test_in_svsm), ignore = "Can only be run inside guest")]
     fn test_set_affinity() {
-        let cpu_index = this_cpu().get_cpu_index();
+        let cpu_index = this_cpu_shared().cpu_index();
 
         // First test the case of moving the current thread to the current
         // CPU.
         set_affinity(cpu_index);
-        assert_eq!(this_cpu().get_cpu_index(), cpu_index);
+        assert_eq!(this_cpu_shared().cpu_index(), cpu_index);
 
         // Move this thread to every other CPU in the system.
         let cpu_count = PERCPU_AREAS.len();
         for index in 0..cpu_count {
             if index != cpu_index {
                 set_affinity(index);
-                assert_eq!(this_cpu().get_cpu_index(), index);
+                assert_eq!(this_cpu_shared().cpu_index(), index);
             }
         }
 
