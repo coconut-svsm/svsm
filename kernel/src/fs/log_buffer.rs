@@ -15,22 +15,20 @@ use alloc::sync::Arc;
 use syscall::SeekMode;
 
 pub fn initialize_log_buffer() -> Result<usize, SvsmError> {
-    mkdir("Log").map_err(|_| SvsmError::LogError)?;
-    let _handle = create("Log/logfile").map_err(|_| SvsmError::LogError)?;
+    mkdir("Log")?;
+    let _handle = create("Log/logfile")?;
     Ok(0)
 }
 
 pub fn log_write(buf: &[u8]) -> Result<usize, SvsmError> {
-    let handle = open_write("Log/logfile").map_err(|_| SvsmError::LogError)?;
-    handle
-        .seek(SeekMode::End, 0)
-        .map_err(|_| SvsmError::LogError)?;
-    handle.write(buf).map_err(|_| SvsmError::LogError)
+    let handle = open_write("Log/logfile")?;
+    handle.seek(SeekMode::End, 0)?;
+    handle.write(buf)
 }
 
 pub fn log_read(buf: &mut [u8]) -> Result<usize, SvsmError> {
-    let handle = open_read("Log/logfile").map_err(|_| SvsmError::LogError)?;
-    handle.read(buf).map_err(|_| SvsmError::LogError)
+    let handle = open_read("Log/logfile")?;
+    handle.read(buf)
 }
 
 #[derive(Debug)]
@@ -123,8 +121,8 @@ mod tests {
     use crate::task::{KernelThreadStartInfo, start_kernel_task, wait_for_termination};
 
     fn log_reset() -> Result<usize, SvsmError> {
-        let handle = open_write("Log/logfile").map_err(|_| SvsmError::LogError)?;
-        handle.truncate(0).map_err(|_| SvsmError::LogError)
+        let handle = open_write("Log/logfile")?;
+        handle.truncate(0)
     }
 
     #[test]
