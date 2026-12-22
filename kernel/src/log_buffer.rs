@@ -9,7 +9,7 @@ use crate::console::_print;
 use crate::console::console_write;
 use crate::cpu::percpu::current_task;
 use crate::error::SvsmError;
-use crate::fs::{SliceRefBuffer, log_write};
+use crate::fs::{FsError, SliceRefBuffer, log_write};
 use crate::locking::SpinLock;
 use crate::types::PAGE_SIZE;
 use crate::utils::immut_after_init::ImmutAfterInitCell;
@@ -101,7 +101,7 @@ impl fmt::Write for LogBuffer {
         let log = current_task().log();
         let fs = log
             .as_fs()
-            .ok_or(SvsmError::LogError)
+            .ok_or(SvsmError::FileSystem(FsError::bad_handle()))
             .map_err(print_warning)
             .unwrap();
         let _ = fs.write_buffer(&buf).map_err(print_warning).unwrap();
