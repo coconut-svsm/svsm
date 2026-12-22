@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PERCPU_SHARED_INDEX_OFFSET"],"fn":["cpu_idle_loop","current_task","try_current_cpu_index"],"mod":["key","legacy"],"static":["PERCPU_AREAS","PERCPU_VMSAS"],"struct":["GuestVmsaRef","PerCpuAreas","PerCpuKey","PerCpuShared","PerCpuVmsas","VmsaRegistryEntry"]};

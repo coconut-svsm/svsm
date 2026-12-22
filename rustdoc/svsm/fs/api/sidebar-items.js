@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["NAME_MAX"],"enum":["DirEntry","FsError"],"macro":["impl_fs_err"],"struct":["DirectoryEntry"],"trait":["Directory","File"],"type":["FileName","FileNameRef"]};

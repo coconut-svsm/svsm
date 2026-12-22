@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PERCPU_SHARED_INDEX_OFFSET"],"fn":["alloc_guest_vmsa","clear_guest_mapping_slots","cpu_idle_loop","current_task","guest_vmsa_ref","update_guest_mappings"],"static":["PERCPU_AREAS","PERCPU_VMSAS"],"struct":["GuestVmsaRef","PerCpuAreas","PerCpuShared","PerCpuVmsas","VmsaRegistryEntry"]};

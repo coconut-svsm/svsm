@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["has_percpu_mappings","slot_address","with_slots"],"static":["SLOTS_2M","SLOTS_4K"],"struct":["PerCPUMapping","PerCPUPageMappingGuard"]};

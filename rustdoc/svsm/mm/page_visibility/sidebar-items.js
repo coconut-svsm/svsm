@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["make_page_private","make_page_shared","restore_private_page"],"struct":["SharedBox"]};
