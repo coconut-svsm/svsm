@@ -7,6 +7,7 @@
 
 use crate::platform::cpuid;
 use crate::utils::immut_after_init::ImmutAfterInitCell;
+use core::arch::x86_64::CpuidResult;
 use cpufeature::CpuidFeature;
 use cpufeature::CpuidRegister;
 use cpufeature::leaves::{
@@ -50,14 +51,78 @@ const HYPERV_INTERFACE: CpuidFeature = CpuidFeature {
 
 const HYPERV_INTERFACE_SIGNATURE: u32 = 0x3123_7648;
 
+/// Cached result of a single CPUID leaf and subleaf.
+#[derive(Debug)]
+struct CpuidLeaf {
+    leaf: u32,
+    subleaf: u32,
+    val: ImmutAfterInitCell<CpuidResult>,
+}
+
+impl CpuidLeaf {
+    const fn new(leaf: u32, subleaf: u32) -> Self {
+        Self {
+            leaf,
+            subleaf,
+            val: ImmutAfterInitCell::uninit(),
+        }
+    }
+
+    fn get_or_init(&self) -> CpuidResult {
+        if let Ok(val) = self.val.try_get_inner() {
+            return *val;
+        }
+        // Only the leaf and subleaf are used by cpuid()
+        let query = CpuidFeature {
+            leaf: self.leaf,
+            subleaf: self.subleaf,
+            register: CpuidRegister::Eax,
+            shift: 0,
+            width: 32,
+        };
+        let val = cpuid(&query).unwrap_or(CpuidResult {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        });
+        // A failed init() means another CPU populated the cell concurrently,
+        // which is always benign.
+        let _ = self.val.init(val);
+        val
+    }
+}
+
+/// Static table of cached CPUID leaves.
+static CPUID_LEAVES: [CpuidLeaf; 7] = [
+    CpuidLeaf::new(0x1, 0),
+    CpuidLeaf::new(0x7, 0),
+    CpuidLeaf::new(0xd, 0),
+    CpuidLeaf::new(0xd, 1),
+    CpuidLeaf::new(0x8000_0008, 0),
+    CpuidLeaf::new(0x8000_001f, 0),
+    CpuidLeaf::new(0x4000_0001, 0),
+];
+
+/// Returns the leaf within [`CPUID_LEAVES`] that `feature` is read from.
+/// Panics if no leaf is defined for the given feature.
+const fn leaf_for_feature(feature: &CpuidFeature) -> &'static CpuidLeaf {
+    // for loops and iterators are not allowed in const context
+    let mut i = 0;
+    while i < CPUID_LEAVES.len() {
+        if CPUID_LEAVES[i].leaf == feature.leaf && CPUID_LEAVES[i].subleaf == feature.subleaf {
+            return &CPUID_LEAVES[i];
+        }
+        i += 1;
+    }
+    panic!("no CPUID leaf definition for feature");
+}
+
 /// A discoverable CPU feature.
-///
-/// At the moment this type is used for CPUID detection, but it can
-/// be expanded to use other sources of information.
 #[derive(Debug)]
 struct CpuFeat {
-    /// Raw value
-    val: ImmutAfterInitCell<u32>,
+    /// CPUID leaf for this feature.
+    leaf: &'static CpuidLeaf,
     /// Location of the feature within a CPUID leaf
     feature: CpuidFeature,
     /// Function to detect if feature is present
@@ -68,7 +133,7 @@ impl CpuFeat {
     /// Create a new feature, considered to be present if its value is non-zero.
     const fn new(feature: CpuidFeature) -> Self {
         Self {
-            val: ImmutAfterInitCell::uninit(),
+            leaf: leaf_for_feature(&feature),
             feature,
             present: |f| f.get() != 0,
         }
@@ -81,16 +146,10 @@ impl CpuFeat {
     }
 
     fn get_or_init(&self) -> u32 {
-        if let Ok(val) = self.val.try_get_inner() {
-            return *val;
-        }
-        let val = cpuid(&self.feature).map_or(0, |c| {
-            self.feature.register.select(c.eax, c.ebx, c.ecx, c.edx)
-        });
-        // If init() fails it means the cell got initialized by someone else
-        // concurrently, which is always benign.
-        let _ = self.val.init(val);
-        val
+        let regs = self.leaf.get_or_init();
+        self.feature
+            .register
+            .select(regs.eax, regs.ebx, regs.ecx, regs.edx)
     }
 
     /// Gets the raw value of this feature, lazily querying CPUID if
