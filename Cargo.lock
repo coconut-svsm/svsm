@@ -2046,9 +2046,9 @@ checksum = "28d3b2b1366ec20994f1fd18c3c594f05c5dd4bc44d8bb0c1c632c8d6829481f"
 
 [[package]]
 name = "safe-mmio"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce5e4ed477d6ebc07e01ce97b87fe319e6b62d0ab2564594db6a8c4cdc29ffd9"
+checksum = "28132dcc6a3081625d0370e0685bb32ea0fe5f99617a698173df87e9f81f35ec"
 dependencies = [
  "zerocopy",
 ]
@@ -2761,8 +2761,9 @@ dependencies = [
 
 [[package]]
 name = "virtio-drivers"
-version = "0.13.0"
-source = "git+https://github.com/rcore-os/virtio-drivers.git?rev=c8786e83e6a64e46ed5cab301048dbaf3aab1444#c8786e83e6a64e46ed5cab301048dbaf3aab1444"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db1d95767f153e30f57f4aec298a7edca866c45bfadea623e6c8c8c48c355b60"
 dependencies = [
  "bitflags 2.13.0",
  "embedded-io",
