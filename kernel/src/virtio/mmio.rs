@@ -6,6 +6,7 @@
 
 extern crate alloc;
 use alloc::vec::Vec;
+use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 use fdt::Fdt;
 
@@ -17,21 +18,71 @@ use crate::boot_params::BootParams;
 use crate::mm::{GlobalRangeGuard, map_global_range_4k_shared, pagetable::PTEntryFlags};
 use crate::types::SVSM_VMPL;
 
+/// A value that uses an MMIO mapping, together with that mapping.
+///
+/// Dropping a virtio device or transport resets the device through MMIO
+/// writes, so the value must be dropped while the mapping is still alive.
+/// `MmioMapped` keeps both in one place and its [`Drop`] implementation
+/// drops the value first and the mapping second, so the order does not
+/// depend on how fields are declared in the structures that hold it.
+///
+/// Use [`MmioMapped::try_map`] to turn the wrapped value into something
+/// else (e.g. a transport into a device) without separating it from the
+/// mapping.
 #[derive(Debug)]
-pub struct MmioSlot {
-    pub transport: MmioTransport<'static>,
-    // Fields are ordered so that `mmio_range` is dropped last.
-    // The MmioTransport destructor resets the device via MMIO writes, and
-    // dropping `mmio_range` destroys the mapping, so `mmio_range` must be
-    // dropped last.
-    // This drop-order behavior is stable.
-    // See https://doc.rust-lang.org/reference/destructors.html
-    //
-    // TODO: The destruction order should be expressed via code rather than
-    // relying on field ordering. This should be addressed when moving to
-    // the upstream virtio-drivers crate.
-    pub mmio_range: GlobalRangeGuard,
+pub struct MmioMapped<T, M = GlobalRangeGuard> {
+    // Always `Some` until the wrapper is dropped or consumed by `try_map`.
+    inner: Option<(T, M)>,
 }
+
+impl<T, M> MmioMapped<T, M> {
+    fn new(value: T, mapping: M) -> Self {
+        Self {
+            inner: Some((value, mapping)),
+        }
+    }
+
+    /// Converts the wrapped value with `f`, keeping the same mapping.
+    ///
+    /// If `f` fails, the mapping is released after `f` has returned, so any
+    /// value consumed by `f` has already been dropped.
+    pub fn try_map<U, E>(
+        mut self,
+        f: impl FnOnce(T) -> Result<U, E>,
+    ) -> Result<MmioMapped<U, M>, E> {
+        let (value, mapping) = self.inner.take().unwrap();
+        let value = f(value)?;
+        Ok(MmioMapped::new(value, mapping))
+    }
+}
+
+impl<T, M> Deref for MmioMapped<T, M> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.inner.as_ref().unwrap().0
+    }
+}
+
+impl<T, M> DerefMut for MmioMapped<T, M> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner.as_mut().unwrap().0
+    }
+}
+
+impl<T, M> Drop for MmioMapped<T, M> {
+    fn drop(&mut self) {
+        if let Some((value, mapping)) = self.inner.take() {
+            // The value may access the device on drop, so it must go first.
+            drop(value);
+            drop(mapping);
+        }
+    }
+}
+
+/// A probed virtio-MMIO transport together with the mapping of its
+/// registers.
+pub type MmioSlot = MmioMapped<MmioTransport<'static>>;
 
 #[derive(Debug, Default)]
 pub struct MmioSlots {
@@ -142,12 +193,7 @@ pub fn probe_mmio_slots(boot_params: &BootParams<'_>) -> MmioSlots {
             slot.address
         );
 
-        let slot_type = MmioSlot {
-            transport,
-            mmio_range: mem,
-        };
-
-        slots.push(slot_type);
+        slots.push(MmioSlot::new(transport, mem));
     }
 
     MmioSlots { slots }
@@ -172,7 +218,71 @@ impl MmioSlots {
         let pos = self
             .slots
             .iter()
-            .position(|slot| slot.transport.device_type() == virtio_type)?;
+            .position(|slot| slot.device_type() == virtio_type)?;
         Some(self.slots.remove(pos))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::RefCell;
+
+    struct Recorder<'a> {
+        name: &'static str,
+        log: &'a RefCell<Vec<&'static str>>,
+    }
+
+    impl Drop for Recorder<'_> {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(self.name);
+        }
+    }
+
+    fn mapped<'a>(log: &'a RefCell<Vec<&'static str>>) -> MmioMapped<Recorder<'a>, Recorder<'a>> {
+        MmioMapped::new(
+            Recorder { name: "value", log },
+            Recorder {
+                name: "mapping",
+                log,
+            },
+        )
+    }
+
+    #[test]
+    fn value_dropped_before_mapping() {
+        let log = RefCell::new(Vec::new());
+        drop(mapped(&log));
+        assert_eq!(*log.borrow(), ["value", "mapping"]);
+    }
+
+    #[test]
+    fn try_map_keeps_mapping() {
+        let log = RefCell::new(Vec::new());
+        let m = mapped(&log)
+            .try_map(|v| {
+                Ok::<_, ()>((
+                    v,
+                    Recorder {
+                        name: "device",
+                        log: &log,
+                    },
+                ))
+            })
+            .unwrap();
+        assert!(log.borrow().is_empty());
+        drop(m);
+        assert_eq!(*log.borrow(), ["value", "device", "mapping"]);
+    }
+
+    #[test]
+    fn try_map_error_drops_value_before_mapping() {
+        let log = RefCell::new(Vec::new());
+        let res = mapped(&log).try_map(|v| {
+            drop(v);
+            Err::<(), _>(())
+        });
+        assert!(res.is_err());
+        assert_eq!(*log.borrow(), ["value", "mapping"]);
     }
 }

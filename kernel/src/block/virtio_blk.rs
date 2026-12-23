@@ -9,11 +9,10 @@ use super::api::BlockDriver;
 use crate::block::{BLOCK_DEVICE, BlockDeviceError};
 use crate::error::SvsmError;
 use crate::locking::SpinLock;
-use crate::mm::GlobalRangeGuard;
 use crate::types::PAGE_SIZE;
 use crate::virtio::VirtioError;
 use crate::virtio::hal::SvsmHal;
-use crate::virtio::mmio::{MmioSlot, MmioSlots};
+use crate::virtio::mmio::{MmioMapped, MmioSlot, MmioSlots};
 use virtio_drivers::device::blk::{SECTOR_SIZE, VirtIOBlk};
 use virtio_drivers::transport::DeviceType::Block;
 use virtio_drivers::transport::mmio::MmioTransport;
@@ -22,8 +21,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 
 pub struct VirtIOBlkDriver {
-    device: SpinLock<VirtIOBlk<SvsmHal, MmioTransport<'static>>>,
-    _mmio_space: GlobalRangeGuard,
+    device: MmioMapped<SpinLock<VirtIOBlk<SvsmHal, MmioTransport<'static>>>>,
 }
 
 impl core::fmt::Debug for VirtIOBlkDriver {
@@ -34,12 +32,11 @@ impl core::fmt::Debug for VirtIOBlkDriver {
 
 impl VirtIOBlkDriver {
     pub fn new(slot: MmioSlot) -> Result<Box<Self>, SvsmError> {
-        let blk = VirtIOBlk::new(slot.transport).map_err(|_| VirtioError::InvalidDevice)?;
+        let device = slot
+            .try_map(|transport| VirtIOBlk::new(transport).map(SpinLock::new))
+            .map_err(|_| VirtioError::InvalidDevice)?;
 
-        Ok(Box::new(VirtIOBlkDriver {
-            device: SpinLock::new(blk),
-            _mmio_space: slot.mmio_range,
-        }))
+        Ok(Box::new(VirtIOBlkDriver { device }))
     }
 }
 

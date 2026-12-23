@@ -6,10 +6,9 @@
 
 use crate::error::SvsmError;
 use crate::locking::SpinLock;
-use crate::mm::GlobalRangeGuard;
 use crate::virtio::VirtioError;
 use crate::virtio::hal::SvsmHal;
-use crate::virtio::mmio::{MmioSlot, MmioSlots};
+use crate::virtio::mmio::{MmioMapped, MmioSlot, MmioSlots};
 use crate::vsock::VSOCK_MIN_PORT;
 use crate::vsock::VsockDriver;
 use crate::vsock::api::VsockTransport;
@@ -25,8 +24,7 @@ use virtio_drivers::transport::DeviceType::Socket;
 use virtio_drivers::transport::mmio::MmioTransport;
 
 pub struct VirtIOVsockDriver {
-    device: SpinLock<VsockConnectionManager<SvsmHal, MmioTransport<'static>>>,
-    _mmio_space: GlobalRangeGuard,
+    device: MmioMapped<SpinLock<VsockConnectionManager<SvsmHal, MmioTransport<'static>>>>,
 }
 
 impl core::fmt::Debug for VirtIOVsockDriver {
@@ -41,13 +39,14 @@ impl VirtIOVsockDriver {
     // that requires a Box. Therefore we can skip one step and return a
     // Box directly.
     pub fn new(slot: MmioSlot) -> Result<Box<Self>, SvsmError> {
-        let vsk = VirtIOSocket::new(slot.transport).map_err(|_| VirtioError::InvalidDevice)?;
-        let mgr = VsockConnectionManager::new(vsk);
+        let device = slot
+            .try_map(|transport| {
+                VirtIOSocket::new(transport)
+                    .map(|vsk| SpinLock::new(VsockConnectionManager::new(vsk)))
+            })
+            .map_err(|_| VirtioError::InvalidDevice)?;
 
-        Ok(Box::new(VirtIOVsockDriver {
-            device: SpinLock::new(mgr),
-            _mmio_space: slot.mmio_range,
-        }))
+        Ok(Box::new(VirtIOVsockDriver { device }))
     }
 }
 
