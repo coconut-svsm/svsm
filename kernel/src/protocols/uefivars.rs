@@ -20,10 +20,13 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use bitfield_struct::bitfield;
-use core::mem::size_of;
+use core::{
+    mem::size_of,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use zerocopy::{Immutable, IntoBytes};
 
-use virtfw_libefi::efivar::ids::PK;
+use virtfw_libefi::efivar::ids::SECURE_BOOT;
 use virtfw_varstore::mm::core::{MmCoreHeader, core_request_dispatch};
 use virtfw_varstore::store::EfiVarStore;
 
@@ -43,6 +46,7 @@ pub const UEFI_MM_PROTOCOL_VERSION_MAX: u32 = 1;
 const UEFI_MM_BUFFER_LIMIT: usize = 256 * 1024;
 
 static STORE: SpinLock<EfiVarStore> = SpinLock::new(EfiVarStore::new());
+static SECUREBOOT_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn check_buffer(addr: u64, size: usize) -> Result<(), SvsmReqError> {
     let paddr = PhysAddr::from(addr);
@@ -118,6 +122,12 @@ pub fn uefi_mm_protocol_init() -> Result<(), SvsmReqError> {
     // reset() doesn't affect the keys, as they are non-volatile.
     store.reset();
 
+    // Latch the boot-time state before VMPL2 can modify the variable store.
+    let secureboot = store
+        .get(&SECURE_BOOT.into())
+        .is_ok_and(|var| var.data() == [1]);
+    SECUREBOOT_ENABLED.store(secureboot && !store.get_setup_mode(), Ordering::Relaxed);
+
     // In case a TPM is present, shim's fallback.efi will setup efi
     // boot variables then reboot.  This is not going to work until we
     // have persistence support for the UEFI variable store.  So turn
@@ -151,14 +161,9 @@ struct UefiMmManifest {
 }
 
 pub fn uefi_mm_get_manifest() -> Result<Vec<u8>, SvsmReqError> {
-    let store = STORE.lock();
-
-    let pk = store.get(&PK.into());
-    let sb = pk.is_ok();
-
     let flags = UefiMmManifestFlags::new()
         .with_persistent_nv_vars(false)
-        .with_secureboot_enabled(sb)
+        .with_secureboot_enabled(SECUREBOOT_ENABLED.load(Ordering::Relaxed))
         .with_secureboot_db_update(false);
     let manifest = UefiMmManifest { version: 0, flags };
 
