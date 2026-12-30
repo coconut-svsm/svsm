@@ -215,6 +215,7 @@ impl From<SvsmError> for SysCallError {
                 FsError::IsFile => SysCallError::ENOTDIR,
                 FsError::IsDir => SysCallError::EISDIR,
                 FsError::OutOfRange => SysCallError::ENXIO,
+                FsError::TextBusy => SysCallError::ETXTBSY,
                 FsError::PackIt(_) => SysCallError::EIO,
             },
 
@@ -226,6 +227,11 @@ impl From<SvsmError> for SysCallError {
             SvsmError::InvalidAddress | SvsmError::Fault => SysCallError::EFAULT,
 
             SvsmError::PathTooLong => SysCallError::ENAMETOOLONG,
+
+            SvsmError::Task(TaskError::ArgListTooLong) => SysCallError::E2BIG,
+
+            // The file is not an executable ELF binary.
+            SvsmError::Elf(_) => SysCallError::ENOEXEC,
 
             SvsmError::InvalidBytes | SvsmError::InvalidUtf8 | SvsmError::InvalidParameter => {
                 SysCallError::EINVAL

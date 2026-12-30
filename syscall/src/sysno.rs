@@ -49,6 +49,7 @@ sys_numbers! {
     Open = 2,
     Close = 3,
     Lseek = 8,
+    Execve = 59,
     Ftruncate = 77,
     Mkdir = 83,
     Rmdir = 84,
@@ -60,8 +61,6 @@ sys_numbers! {
     Unlinkat = 263,
     /// Queries the capabilities of the SVSM. Linux has no such call.
     SvsmCapabilities = NR_SVSM_BASE,
-    /// TODO: Migrate these syscalls to Linux counterparts.
-    SvsmExec = NR_SVSM_BASE + 1,
 }
 
 #[cfg(test)]

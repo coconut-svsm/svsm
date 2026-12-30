@@ -19,6 +19,24 @@ const XCR0_YMM_ENABLE: u64 = 0x4;
 // XSAVE size for x87 + SSE
 pub const XSAVE_LEGACY_SIZE: u32 = 0x240;
 
+/// Offset of MXCSR in the legacy region of the XSAVE area
+const XSAVE_MXCSR_OFFSET: usize = 24;
+
+/// Value of MXCSR after reset: all SIMD floating-point exceptions masked and
+/// rounding to nearest. Linux starts programs with it.
+const MXCSR_DEFAULT: u32 = 0x1f80;
+
+/// Fills an XSAVE area with the initial state, which a new task starts with.
+///
+/// A zero XSTATE_BV header makes XRSTOR load the initial state of the state
+/// components, except MXCSR, which XRSTOR loads from the legacy region of the
+/// area whenever it restores SSE or AVX state. So MXCSR gets its value after
+/// reset, as zero would unmask all SIMD floating-point exceptions.
+pub fn init_xsave_area(area: &mut [u8]) {
+    area.fill(0);
+    area[XSAVE_MXCSR_OFFSET..XSAVE_MXCSR_OFFSET + 4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
+}
+
 static SVSM_XCR0: AtomicU64 = AtomicU64::new(XCR0_X87_ENABLE | XCR0_SSE_ENABLE);
 
 fn legacy_sse_enable() {
