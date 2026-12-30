@@ -7,20 +7,24 @@
 extern crate alloc;
 
 use super::obj::{ObjHandle, obj_add, obj_close, obj_get};
-use crate::address::VirtAddr;
+use crate::address::{Address, VirtAddr};
+use crate::cpu::X86ExceptionContext;
 use crate::cpu::percpu::current_task;
 use crate::error::SvsmError;
 use crate::fs::{
-    DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, create_file_root, find_dir,
+    DirEntry, Directory, FileHandle, FsError, FsObj, UserBuffer, UserIoVecBuffer, create_file_root,
     lookup_root, mkdir_root, rmdir_root, unlink_root,
 };
+use crate::mm::USER_MEM_END;
 use crate::mm::guestmem::{UserPtr, copy_to_user};
-use crate::task::TaskExitStatus;
-use crate::task::exec_user;
 use crate::task::terminate;
+use crate::task::{ARG_MAX, TaskExitStatus};
+use crate::task::{exec_current, open_exec};
+use crate::types::PAGE_SIZE;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::ffi::c_char;
 use syscall::SysCallError::*;
 use syscall::*;
@@ -36,16 +40,107 @@ pub fn sys_exit(exit_code: u32) -> ! {
     terminate(Some(TaskExitStatus::Exited(code)));
 }
 
-pub fn sys_exec(file: usize, root: usize, _flags: usize) -> Result<u64, SysCallError> {
-    let user_file_ptr = UserPtr::<c_char>::new(VirtAddr::from(file))?;
-    let user_root_ptr = UserPtr::<c_char>::new(VirtAddr::from(root))?;
+/// Reads a NULL-terminated array of string pointers passed to `execve()`,
+/// like `argv` or `envp`. A NULL array is empty.
+///
+/// # Arguments
+///
+/// * `array` - User address of the array.
+/// * `budget` - Room left on the initial stack of the new program, which
+///   each string uses up with its pointer and its terminating nul.
+///
+/// # Returns
+///
+/// The strings without their nul, `E2BIG` if they do not fit in `budget`.
+fn user_strings(array: usize, budget: &mut usize) -> Result<Vec<Vec<u8>>, SysCallError> {
+    let mut strings = Vec::new();
+    if array == 0 {
+        return Ok(strings);
+    }
 
-    let file_str = user_file_ptr.read_c_string()?;
-    let root_str = user_root_ptr.read_c_string()?;
-    let real_root = find_dir(current_task().rootdir(), &root_str)?;
-    let tid = exec_user(file_str, real_root)?;
+    let pointers = UserPtr::<u64>::new(VirtAddr::from(array))?;
+    // The budget ends the loop, as every string uses some of it.
+    loop {
+        let ptr = pointers.offset(strings.len() as isize)?.read()?;
+        if ptr == 0 {
+            return Ok(strings);
+        }
+        *budget = budget
+            .checked_sub(size_of::<u64>() + 1)
+            .ok_or(SysCallError::E2BIG)?;
+        let string = UserPtr::<c_char>::new(VirtAddr::from(ptr as usize))?
+            .read_c_bytes(*budget)?
+            .ok_or(SysCallError::E2BIG)?;
+        *budget -= string.len();
+        strings.push(string);
+    }
+}
 
-    Ok(tid.get_task_id().into())
+pub fn sys_exec(
+    file: usize,
+    argv: usize,
+    envp: usize,
+    ctxt: &mut X86ExceptionContext,
+) -> Result<u64, SysCallError> {
+    let path = UserPtr::<c_char>::new(VirtAddr::from(file))?.read_c_string()?;
+    // An empty path refers to nothing.
+    if path.is_empty() {
+        return Err(SysCallError::ENOENT);
+    }
+
+    // Open the binary before reading the arguments, so that its errors come
+    // first.
+    let file = open_exec(&path).map_err(|err| match err {
+        // Only a regular file can be executed.
+        SvsmError::FileSystem(FsError::IsDir) => SysCallError::EACCES,
+        err => err.into(),
+    })?;
+
+    let mut budget = ARG_MAX;
+    let mut argv = user_strings(argv, &mut budget)?;
+    let envp = user_strings(envp, &mut budget)?;
+    // A program gets at least one argument, empty if the caller passed none.
+    if argv.is_empty() {
+        argv.push(Vec::new());
+    }
+
+    // On success the context enters the new program, whose registers are
+    // cleared, so the result is 0.
+    exec_current(ctxt, file, path, argv, envp)?;
+
+    Ok(0)
+}
+
+/// Handles `arch_prctl(code, addr)` for the base of the FS segment of the
+/// task: `ARCH_SET_FS` sets it to `addr`, a user address, and `ARCH_GET_FS`
+/// stores it at `addr`. Other codes are not supported.
+pub fn sys_arch_prctl(code: usize, addr: usize) -> Result<u64, SysCallError> {
+    // The code is an `int`.
+    match u64::from(code as u32) {
+        ARCH_SET_FS => {
+            // Refuse a base in the last page of user memory or above. Compare
+            // the raw address, as converting it would make a non-canonical
+            // one canonical.
+            if addr >= (USER_MEM_END - PAGE_SIZE).bits() {
+                return Err(SysCallError::EPERM);
+            }
+            current_task().set_fs_base(VirtAddr::from(addr))?;
+        }
+        ARCH_GET_FS => {
+            UserPtr::<u64>::new(VirtAddr::from(addr))?.write(current_task().fs_base())?;
+        }
+        _ => return Err(SysCallError::EINVAL),
+    }
+    Ok(0)
+}
+
+/// Handles `set_tid_address(tidptr)` and returns the id of the calling task.
+///
+/// Linux clears the word at `tidptr` and wakes a futex on it when the thread
+/// exits, for the C library to join threads. The SVSM has no user threads, so
+/// the pointer is ignored.
+pub fn sys_set_tid_address(_tidptr: usize) -> Result<u64, SysCallError> {
+    Ok(current_task().get_task_id().into())
 }
 
 pub fn sys_close(obj_id: u32) -> Result<u64, SysCallError> {
@@ -134,12 +229,19 @@ pub fn sys_open(dirfd: i32, path: usize, flags: u32, _mode: u32) -> Result<u64, 
         DirEntry::Directory(dir) => FsObj::new_dir(&dir),
         DirEntry::File(_) if dir_only => return Err(ENOTDIR),
         DirEntry::File(file) => {
-            // Like on Linux, O_TRUNC truncates the file even if it is
-            // opened for reading only.
+            // Get write access before truncating, so that the binary of a
+            // running program is not truncated.
+            let fh = FileHandle::new(&file, read, write)?;
+            // O_TRUNC truncates the file even if it is opened for reading
+            // only, with write access for the truncation.
             if flags & O_TRUNC != 0 {
+                let _writer = if write {
+                    None
+                } else {
+                    Some(FileHandle::new(&file, false, true)?)
+                };
                 file.truncate(0)?;
             }
-            let fh = FileHandle::new(&file, read, write);
             if flags & O_APPEND != 0 {
                 FsObj::new_file(fh.with_append())
             } else {
@@ -179,6 +281,61 @@ pub fn sys_write(obj_id: u32, user_addr: usize, bytes: usize) -> Result<u64, Sys
             SvsmError::FileSystem(FsError::IsDir) => EBADF,
             err => SysCallError::from(err),
         })
+}
+
+/// Most bytes one write transfers: the largest page-aligned length that fits
+/// a signed 32-bit value.
+const MAX_RW_COUNT: usize = (1 << 31) - PAGE_SIZE;
+
+/// Handles `writev(fd, iov, iovcnt)`: writes the `iovcnt` buffers described
+/// at `iov` one after the other, as one write, and returns the number of
+/// bytes written.
+///
+/// The total is capped at `MAX_RW_COUNT`.
+pub fn sys_writev(obj_id: u32, iov: usize, iovcnt: usize) -> Result<u64, SysCallError> {
+    let fs_obj = obj_get(obj_id.into())?;
+    let fs_obj = fs_obj.as_fs().ok_or(EOPNOTSUPP)?;
+
+    // A directory is not open for writing.
+    let write_err = |err| match err {
+        SvsmError::FileSystem(FsError::IsDir) => EBADF,
+        err => SysCallError::from(err),
+    };
+    fs_obj.check_write().map_err(write_err)?;
+    if iovcnt > UIO_MAXIOV {
+        return Err(EINVAL);
+    }
+    if iovcnt == 0 {
+        return Ok(0);
+    }
+
+    // Copy the descriptions
+    let mut iovs = vec![IoVec::default(); iovcnt];
+    UserPtr::<[IoVec]>::new(VirtAddr::from(iov), iovcnt)?.read_to_slice(&mut iovs)?;
+
+    let mut total = 0;
+    let mut segments = Vec::with_capacity(iovcnt);
+    for v in &iovs {
+        // A length is a signed value on Linux.
+        if i64::try_from(v.iov_len).is_err() {
+            return Err(EINVAL);
+        }
+        // VirtAddr::from() would make a non-canonical address canonical.
+        let addr = VirtAddr::from(v.iov_base);
+        if u64::from(addr) != v.iov_base {
+            return Err(SysCallError::EFAULT);
+        }
+        // The buffers after the cap are shortened.
+        let len = (v.iov_len as usize).min(MAX_RW_COUNT - total);
+        total += len;
+        segments.push((addr, len));
+    }
+    let buffer = UserIoVecBuffer::new(segments)?;
+
+    fs_obj
+        .write_buffer(&buffer)
+        .map(|b| b as u64)
+        .map_err(write_err)
 }
 
 pub fn sys_seek(obj_id: u32, offset: i64, whence: u32) -> Result<u64, SysCallError> {

@@ -28,10 +28,19 @@ mod fd;
 mod files;
 
 #[cfg(test)]
+mod fpu;
+
+#[cfg(test)]
+mod initstack;
+
+#[cfg(test)]
 mod sys;
 
 #[cfg(test)]
 mod syscall;
+
+#[cfg(test)]
+mod tls;
 
 #[cfg(test)]
 mod tests {

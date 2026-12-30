@@ -10,8 +10,10 @@ use super::def::{
     O_APPEND, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, SeekMode,
 };
 use super::{DirEnt, Obj, ObjHandle, SysNo};
-use core::ffi::CStr;
+use core::convert::Infallible;
+use core::ffi::{CStr, c_char};
 use core::mem::size_of;
+use core::ptr;
 use zerocopy::FromBytes;
 
 /// Terminate the current task with the given exit code. Like on Linux, only
@@ -24,25 +26,31 @@ pub fn exit(code: u32) -> ! {
     unreachable!("Should never return from ExitGroup syscall");
 }
 
-#[allow(dead_code)]
-#[derive(Debug)]
-pub struct Tid(u32);
-
-pub fn exec(file: &CStr, root: &CStr, flags: u32) -> Result<Tid, SysCallError> {
-    // SAFETY:
-    // 1. SvsmExec is a supported syscall number by the svsm kernel.
-    // 2. Parameters `file.as_ptr()` and `root.as_ptr()` are passed as raw pointers.
-    // but the function `sys_exec` which this function delegates to, performs the
-    // necessary checks.
-    // 3. Currently `flags` parameter is unused.
-    unsafe {
+/// Replaces the program of the calling task with the one at `path`. The task
+/// keeps its open file descriptors. It returns only on an error.
+///
+/// # Safety
+///
+/// `argv` and `envp` must each be NULL or point to an array of pointers to
+/// nul-terminated strings that ends with a NULL pointer.
+pub unsafe fn execve(
+    path: &CStr,
+    argv: *const *const c_char,
+    envp: *const *const c_char,
+) -> Result<Infallible, SysCallError> {
+    // SAFETY: Invokes a system call that only reads the path and, as the
+    // caller guarantees, the arrays and their strings. If it succeeds, the
+    // program is replaced and the call does not return.
+    match unsafe {
         syscall3(
-            SysNo::SvsmExec as u64,
-            file.as_ptr() as u64,
-            root.as_ptr() as u64,
-            u64::from(flags),
+            SysNo::Execve as u64,
+            path.as_ptr() as u64,
+            argv as u64,
+            envp as u64,
         )
-        .map(|ret| Tid(ret as u32))
+    } {
+        Err(err) => Err(err),
+        Ok(_) => unreachable!("execve() does not return if it succeeds"),
     }
 }
 
@@ -276,4 +284,13 @@ pub fn rmdir(path: &CStr) -> Result<(), SysCallError> {
         )
         .map(|_| ())
     }
+}
+
+/// Executes the program at `path` with the path as its only argument and an
+/// empty environment. It returns only if it fails, like [`execve()`].
+pub fn exec(path: &CStr) -> Result<Infallible, SysCallError> {
+    let argv = [path.as_ptr(), ptr::null()];
+    let envp = [ptr::null()];
+    // SAFETY: both arrays end with NULL, and the argument is a C string.
+    unsafe { execve(path, argv.as_ptr(), envp.as_ptr()) }
 }

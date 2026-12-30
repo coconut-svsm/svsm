@@ -5,6 +5,7 @@
 // Author: Roy Hopkins <rhopkins@suse.de>
 
 mod exec;
+mod initstack;
 mod pcid;
 mod schedule;
 mod task_mm;
@@ -24,5 +25,6 @@ pub use tasks::{
     TaskExitStatus, TaskListAdapter, TaskPointer, TaskRunListAdapter, TaskState, is_task_fault,
 };
 
-pub use exec::{UserExecInfo, exec_user};
+pub use exec::{ARG_MAX, ExecFile, UserExecInfo, exec_current, exec_user, open_exec};
+pub use initstack::InitialStack;
 pub use waiting::WaitQueue;

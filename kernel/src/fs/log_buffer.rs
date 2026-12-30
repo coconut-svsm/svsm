@@ -33,8 +33,10 @@ pub fn log_read(buf: &mut [u8]) -> Result<usize, SvsmError> {
     handle.read(buf).map_err(|_| SvsmError::LogError)
 }
 
+/// The log of a task, a write-only file that writes each line to the log
+/// buffer, prefixed with the name of the task.
 #[derive(Debug)]
-struct LogFile {
+pub struct LogFile {
     lb: SpinLock<LineBuffer>,
 }
 
@@ -43,6 +45,11 @@ impl LogFile {
         Self {
             lb: SpinLock::new(LineBuffer::new(component)),
         }
+    }
+
+    /// Changes the name of the task that prefixes the lines of the log.
+    pub fn rename(&self, taskname: &str) {
+        self.lb.lock().set_component(taskname);
     }
 }
 
@@ -72,11 +79,16 @@ impl File for LogFile {
     }
 }
 
-pub fn stdout_open(taskname: &str) -> Arc<dyn Obj> {
-    let log_file: Arc<dyn File> = Arc::new(LogFile::new(taskname));
+/// Creates the log of a task with the name `taskname`.
+pub fn log_file_open(taskname: &str) -> Arc<LogFile> {
+    Arc::new(LogFile::new(taskname))
+}
 
-    // Stdout is write-only.
-    Arc::new(FsObj::new_file(FileHandle::new(&log_file, false, true)))
+/// Opens a log as standard output, which is write-only.
+pub fn stdout_open(log_file: &Arc<LogFile>) -> Arc<dyn Obj> {
+    let log_file: Arc<dyn File> = log_file.clone();
+    let handle = FileHandle::new(&log_file, false, true).expect("The log cannot be executed");
+    Arc::new(FsObj::new_file(handle))
 }
 
 /// An empty file, which is standard input: the SVSM has no input. It is only
@@ -114,7 +126,8 @@ pub fn stdin_open() -> Arc<dyn Obj> {
     let file: Arc<dyn File> = Arc::new(EmptyFile);
 
     // Stdin is read-only and always at the end of the file.
-    Arc::new(FsObj::new_file(FileHandle::new(&file, true, false)))
+    let handle = FileHandle::new(&file, true, false).expect("A read-only handle cannot fail");
+    Arc::new(FsObj::new_file(handle))
 }
 
 #[cfg(all(test, test_in_svsm))]

@@ -77,6 +77,20 @@ impl FsObj {
         fh.read_buffer(buffer)
     }
 
+    /// Checks that the object can be written, before the data to write is
+    /// looked at.
+    ///
+    /// # Returns
+    ///
+    /// [`FsError::ReadOnly`] for a file that is not open for writing.
+    pub fn check_write(&self) -> Result<(), SvsmError> {
+        let FsObjEntry::File(fh) = &self.entry else {
+            return Err(SvsmError::FileSystem(FsError::is_dir()));
+        };
+
+        fh.check_write()
+    }
+
     pub fn write_buffer(&self, buffer: &dyn Buffer) -> Result<usize, SvsmError> {
         let FsObjEntry::File(fh) = &self.entry else {
             return Err(SvsmError::FileSystem(FsError::is_dir()));
